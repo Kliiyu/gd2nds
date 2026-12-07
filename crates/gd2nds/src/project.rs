@@ -1,3 +1,4 @@
+//! project.rs
 //! Minimal reader for Godot 4 `project.godot` files.
 //!
 //! Godot's text config format is INI-like: `[section]` headers, `key=value`

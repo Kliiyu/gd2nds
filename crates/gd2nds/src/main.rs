@@ -1,3 +1,4 @@
+//! main.rs
 //! gd2nds: compile a Godot 4 project into a Nintendo DS ROM.
 //!
 //! Milestone 1 ("Hello ROM") proves the toolchain end to end: it reads
@@ -6,6 +7,7 @@
 
 mod emit;
 mod project;
+mod variant;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};

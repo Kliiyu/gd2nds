@@ -1,5 +1,8 @@
+//! variant.rs
 //! Parser for Godot's text value syntax: the part after `=` in
 //! `.tscn`, `.tres` and `project.godot` files.
+
+#![allow(dead_code)]
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
@@ -117,5 +120,174 @@ impl Parser <'_> {
             offset: start,
             message: format!("bad number {text:?}"),
         })
+    }
+
+    // The current byte is ". Step past it, then collect bytes until the closing ". 
+    // On a backslash, look at the next byte: n becomes a newline, t a tab, " and \ themselves, 
+    // and uXXXX the Unicode character with that hex code (use u32::from_str_radix and char::from_u32). 
+    // Reaching the end of the text first is an error "unterminated string". Convert the bytes with String::from_utf8. 
+    // Note that real newlines inside a string are allowed and kept.
+    fn string(&mut self) -> Result<String, ValueError> {
+
+    }
+
+    // The opening bracket is already consumed. 
+    // Loop: skip whitespace; if the next byte is close, step past it and return. 
+    // Otherwise parse a value(), skip whitespace, and then either step past a , and loop again, 
+    // or call self.expect(close) and return. This accepts [], [1, 2] and a trailing comma [1, 2,]. 
+    // You will reuse it for call arguments with close = b')'.
+    fn list(&mut self, close: u8) -> Result<Vec<Value>, ValueError> {
+
+    }
+
+    // The current byte is { (value() does not step past it for you, unlike arrays).
+    // Step past it, then work like list with }, 
+    // but each entry is value() : value(); use self.expect(b':') between them. 
+    // Return Value::Dictionary.
+    fn dictionary(&mut self) -> Result<Value, ValueError> {
+
+    }
+
+    // Read a name of letters, digits and _. Then:
+    //      true, false and null become Bool and Nil; inf and nan become Float(f64::INFINITY) and Float(f64::NAN).
+    //      If the name is Array or Dictionary and the next byte is [, it is a typed collection such as Array[StringName]([&"a"]). Copy everything up to the matching ] into the name, so the name becomes Array[StringName].
+    //      Then self.expect(b'('), self.list(b')') for the arguments, and return Value::Call.
+    fn word(&mut self) -> Result<Value, ValueError> {
+
+    }
+}
+
+impl Value {
+    pub fn as_f64(&self) -> Option<f64> {
+        match self {
+            Value::Int(i) => Some(*i as f64),
+            Value::Float(f) => Some(*f),
+            _ => None,
+        }
+    }
+
+    /// The text of a String or StringName.
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Value::String(s) | Value::StringName(s) => Some(s),
+            _ => None,
+        }
+    }
+
+    /// The arguments if this is `name(...)`.
+    pub fn call_args(&self, name: &str) -> Option<&[Value]> {
+        match self {
+            Value::Call { name: n, args } if n == name => Some(args),
+            _ => None,
+        }
+    }
+
+    pub fn as_vector2(&self) -> Option<(f64, f64)> {
+        match self.call_args("Vector2")? {
+            [x, y] => Some((x.as_f64()?, y.as_f64()?)),
+            _ => None,
+        }
+    }
+
+    /// The local id inside ExtResource("id") or SubResource("id").
+    pub fn resource_ref(&self) -> Option<ResourceRef<'_>> {
+        if let Some([id]) = self.call_args("ExtResource") {
+            return Some(ResourceRef::Ext(id.as_str()?));
+        }
+        if let Some([id]) = self.call_args("SubResource") {
+            return Some(ResourceRef::Sub(id.as_str()?));
+        }
+        None
+    }
+
+    /// Look up a key in a Dictionary by string.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        match self {
+            Value::Dictionary(entries) => entries
+                .iter()
+                .find(|(k, _)| k.as_str() == Some(key))
+                .map(|(_, v)| v),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ResourceRef<'a> {
+    Ext(&'a str),
+    Sub(&'a str),
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v(text: &str) -> Value {
+        parse_value(text).unwrap_or_else(|e| panic!("{text:?}: {e:?}"))
+    }
+
+    #[test]
+    fn scalars() {
+        assert_eq!(v("null"), Value::Nil);
+        assert_eq!(v("true"), Value::Bool(true));
+        assert_eq!(v("-12"), Value::Int(-12));
+        assert_eq!(v("1.5"), Value::Float(1.5));
+        assert_eq!(v("1e-05"), Value::Float(0.00001));
+        assert_eq!(v("inf"), Value::Float(f64::INFINITY));
+    }
+
+    #[test]
+    fn strings() {
+        assert_eq!(v(r#""a \"b\" \\ \n""#), Value::String("a \"b\" \\ \n".into()));
+        assert_eq!(v(r#"&"default""#), Value::StringName("default".into()));
+        assert_eq!(v(r#"^"Group/Coin""#), Value::NodePath("Group/Coin".into()));
+        assert_eq!(v(r#""é""#), Value::String("é".into()));
+        assert_eq!(v("\"ゲーム\""), Value::String("ゲーム".into()));
+    }
+
+    #[test]
+    fn calls() {
+        assert_eq!(v("Vector2(64, 96.5)").as_vector2(), Some((64.0, 96.5)));
+        assert_eq!(
+            v(r#"ExtResource("1_p4k2x")"#).resource_ref(),
+            Some(ResourceRef::Ext("1_p4k2x"))
+        );
+        let typed = v(r#"Array[StringName]([&"a"])"#);
+        assert!(typed.call_args("Array[StringName]").is_some());
+    }
+
+    #[test]
+    fn collections() {
+        assert_eq!(v("[]"), Value::Array(vec![]));
+        assert_eq!(v("[1, 2,]"), Value::Array(vec![Value::Int(1), Value::Int(2)]));
+        let d = v("{\n\"loop\": true,\n\"speed\": 8.0\n}");
+        assert_eq!(d.get("loop"), Some(&Value::Bool(true)));
+        assert_eq!(d.get("speed").and_then(Value::as_f64), Some(8.0));
+    }
+
+    #[test]
+    fn the_animations_value_from_step_1() {
+        // Whole `animations = [...]` value from main.tscn.
+        let anims = v(r#"[{
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_a1b2c")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_d3e4f")
+}],
+"loop": true,
+"name": &"default",
+"speed": 8.0
+}]"#);
+        let Value::Array(list) = &anims else { panic!() };
+        assert_eq!(list[0].get("name").and_then(Value::as_str), Some("default"));
+    }
+
+    #[test]
+    fn errors_point_at_the_problem() {
+        assert_eq!(parse_value("[1, 2").unwrap_err().offset, 5);
+        assert!(parse_value("\"open").is_err());
+        assert!(parse_value("Vector2(1, 2) junk").is_err());
     }
 }

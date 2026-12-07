@@ -1,3 +1,4 @@
+//! emit.rs
 //! Writes the BlocksDS build directory for a project.
 //!
 //! The ROM template and the runtime sources are embedded in the gd2nds binary,

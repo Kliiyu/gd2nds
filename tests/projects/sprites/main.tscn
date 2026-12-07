@@ -1,0 +1,45 @@
+[gd_scene format=3 uid="uid://bq3l2k8m1x0ce"]
+
+[ext_resource type="Texture2D" uid="uid://c7rpm0hd6x1ab" path="res://sprites/player.png" id="1_p4k2x"]
+[ext_resource type="Texture2D" uid="uid://d2hqo5v0xj3yz" path="res://sprites/enemy_sheet.png" id="2_e8n1q"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_a1b2c"]
+atlas = ExtResource("2_e8n1q")
+region = Rect2(0, 0, 16, 16)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_d3e4f"]
+atlas = ExtResource("2_e8n1q")
+region = Rect2(16, 0, 16, 16)
+
+[sub_resource type="SpriteFrames" id="SpriteFrames_x9y8z"]
+animations = [{
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_a1b2c")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_d3e4f")
+}],
+"loop": true,
+"name": &"default",
+"speed": 8.0
+}]
+
+[node name="Main" type="Node2D"]
+
+[node name="Player" type="Sprite2D" parent="."]
+position = Vector2(64, 96)
+texture = ExtResource("1_p4k2x")
+
+[node name="Group" type="Node2D" parent="."]
+position = Vector2(100, 20)
+
+[node name="Coin" type="Sprite2D" parent="Group"]
+position = Vector2(20, 20)
+texture = ExtResource("1_p4k2x")
+flip_h = true
+
+[node name="Enemy" type="AnimatedSprite2D" parent="."]
+position = Vector2(180, 120)
+sprite_frames = SubResource("SpriteFrames_x9y8z")
+autoplay = "default"

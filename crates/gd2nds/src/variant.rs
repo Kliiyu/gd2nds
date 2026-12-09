@@ -20,9 +20,9 @@ pub enum Value {
     Dictionary(Vec<(Value, Value)>),
     /// `Name(arg, ...)`: Vector2, Rect2, Color, ExtResource,
     /// SubResource, PackedStringArray, Array[int], ...
-    Call { 
-        name: String, 
-        args: Vec<Value> 
+    Call {
+        name: String,
+        args: Vec<Value>,
     },
 }
 
@@ -34,9 +34,9 @@ pub struct ValueError {
 }
 
 pub fn parse_value(text: &str) -> Result<Value, ValueError> {
-    let mut p = Parser { 
-        src: text.as_bytes(), 
-        pos: 0 
+    let mut p = Parser {
+        src: text.as_bytes(),
+        pos: 0,
     };
     let value = p.value()?;
     p.skip_ws();
@@ -60,7 +60,7 @@ struct Parser<'a> {
     pos: usize,
 }
 
-impl Parser <'_> {
+impl Parser<'_> {
     fn peek(&self) -> Option<u8> {
         self.src.get(self.pos).copied()
     }
@@ -72,7 +72,10 @@ impl Parser <'_> {
     }
 
     fn error(&self, message: &str) -> ValueError {
-        ValueError { offset: self.pos, message: message.to_string() }
+        ValueError {
+            offset: self.pos,
+            message: message.to_string(),
+        }
     }
 
     fn expect(&mut self, c: u8) -> Result<(), ValueError> {
@@ -137,10 +140,10 @@ impl Parser <'_> {
         })
     }
 
-    // The current byte is ". Step past it, then collect bytes until the closing ". 
-    // On a backslash, look at the next byte: n becomes a newline, t a tab, " and \ themselves, 
-    // and uXXXX the Unicode character with that hex code (use u32::from_str_radix and char::from_u32). 
-    // Reaching the end of the text first is an error "unterminated string". Convert the bytes with String::from_utf8. 
+    // The current byte is ". Step past it, then collect bytes until the closing ".
+    // On a backslash, look at the next byte: n becomes a newline, t a tab, " and \ themselves,
+    // and uXXXX the Unicode character with that hex code (use u32::from_str_radix and char::from_u32).
+    // Reaching the end of the text first is an error "unterminated string". Convert the bytes with String::from_utf8.
     // Note that real newlines inside a string are allowed and kept.
     fn string(&mut self) -> Result<String, ValueError> {
         // Step past the opening quote.
@@ -190,10 +193,10 @@ impl Parser <'_> {
         Ok(ch)
     }
 
-    // The opening bracket is already consumed. 
-    // Loop: skip whitespace; if the next byte is close, step past it and return. 
-    // Otherwise parse a value(), skip whitespace, and then either step past a , and loop again, 
-    // or call self.expect(close) and return. This accepts [], [1, 2] and a trailing comma [1, 2,]. 
+    // The opening bracket is already consumed.
+    // Loop: skip whitespace; if the next byte is close, step past it and return.
+    // Otherwise parse a value(), skip whitespace, and then either step past a , and loop again,
+    // or call self.expect(close) and return. This accepts [], [1, 2] and a trailing comma [1, 2,].
     // You will reuse it for call arguments with close = b')'.
     fn list(&mut self, close: u8) -> Result<Vec<Value>, ValueError> {
         let mut items = Vec::new();
@@ -216,8 +219,8 @@ impl Parser <'_> {
     }
 
     // The current byte is { (value() does not step past it for you, unlike arrays).
-    // Step past it, then work like list with }, 
-    // but each entry is value() : value(); use self.expect(b':') between them. 
+    // Step past it, then work like list with },
+    // but each entry is value() : value(); use self.expect(b':') between them.
     // Return Value::Dictionary.
     fn dictionary(&mut self) -> Result<Value, ValueError> {
         // Step past the opening {.
@@ -304,7 +307,9 @@ impl Parser <'_> {
         while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_') {
             self.pos += 1;
         }
-        let class = std::str::from_utf8(&self.src[start..self.pos]).unwrap().to_string();
+        let class = std::str::from_utf8(&self.src[start..self.pos])
+            .unwrap()
+            .to_string();
 
         let mut props = Vec::new();
         loop {
@@ -417,7 +422,7 @@ mod tests {
     #[test]
     fn strings() {
         assert_eq!(
-            v(r#""a \"b\" \\ \n""#), 
+            v(r#""a \"b\" \\ \n""#),
             Value::String("a \"b\" \\ \n".into())
         );
         assert_eq!(v(r#"&"default""#), Value::StringName("default".into()));
@@ -441,7 +446,7 @@ mod tests {
     fn collections() {
         assert_eq!(v("[]"), Value::Array(vec![]));
         assert_eq!(
-            v("[1, 2,]"), 
+            v("[1, 2,]"),
             Value::Array(vec![Value::Int(1), Value::Int(2)])
         );
         let d = v("{\n\"loop\": true,\n\"speed\": 8.0\n}");

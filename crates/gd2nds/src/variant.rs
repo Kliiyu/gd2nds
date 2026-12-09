@@ -288,9 +288,50 @@ impl Parser <'_> {
             name.push_str(std::str::from_utf8(&self.src[type_start..self.pos]).unwrap());
         }
 
+        if name == "Object" {
+            return self.object();
+        }
+
         self.expect(b'(')?;
         let args = self.list(b')')?;
         Ok(Value::Call { name, args })
+    }
+
+    fn object(&mut self) -> Result<Value, ValueError> {
+        self.expect(b'(')?;
+        self.skip_ws();
+        let start = self.pos;
+        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_') {
+            self.pos += 1;
+        }
+        let class = std::str::from_utf8(&self.src[start..self.pos]).unwrap().to_string();
+
+        let mut props = Vec::new();
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some(b')') => {
+                    self.pos += 1;
+                    break;
+                }
+                Some(b',') => {
+                    self.pos += 1;
+                    self.skip_ws();
+                    if self.peek() == Some(b')') {
+                        continue;
+                    }
+                    let key = self.value()?;
+                    self.expect(b':')?;
+                    let value = self.value()?;
+                    props.push((key, value));
+                }
+                _ => return Err(self.error("expected ',' or ')' in Object(...)")),
+            }
+        }
+        Ok(Value::Call {
+            name: "Object".to_string(),
+            args: vec![Value::String(class), Value::Dictionary(props)],
+        })
     }
 }
 

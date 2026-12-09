@@ -8,6 +8,7 @@
 mod emit;
 mod project;
 mod variant;
+mod resource;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};

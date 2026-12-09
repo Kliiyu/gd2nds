@@ -20,7 +20,10 @@ pub enum Value {
     Dictionary(Vec<(Value, Value)>),
     /// `Name(arg, ...)`: Vector2, Rect2, Color, ExtResource,
     /// SubResource, PackedStringArray, Array[int], ...
-    Call { name: String, args: Vec<Value> },
+    Call { 
+        name: String, 
+        args: Vec<Value> 
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -31,13 +34,25 @@ pub struct ValueError {
 }
 
 pub fn parse_value(text: &str) -> Result<Value, ValueError> {
-    let mut p = Parser { src: text.as_bytes(), pos: 0 };
+    let mut p = Parser { 
+        src: text.as_bytes(), 
+        pos: 0 
+    };
     let value = p.value()?;
     p.skip_ws();
     if p.pos != p.src.len() {
         return Err(p.error("unexpected text after the value"));
     }
     Ok(value)
+}
+
+pub fn parse_value_prefix(text: &str) -> Result<(Value, usize), ValueError> {
+    let mut p = Parser {
+        src: text.as_bytes(),
+        pos: 0,
+    };
+    let value = p.value()?;
+    Ok((value, p.pos))
 }
 
 struct Parser<'a> {
@@ -210,7 +225,7 @@ impl Parser <'_> {
         let mut entries = Vec::new();
         loop {
             self.skip_ws();
-            if self.peek() = Some(b'}') {
+            if self.peek() == Some(b'}') {
                 self.pos += 1;
                 return Ok(Value::Dictionary(entries));
             }
@@ -360,7 +375,10 @@ mod tests {
 
     #[test]
     fn strings() {
-        assert_eq!(v(r#""a \"b\" \\ \n""#), Value::String("a \"b\" \\ \n".into()));
+        assert_eq!(
+            v(r#""a \"b\" \\ \n""#), 
+            Value::String("a \"b\" \\ \n".into())
+        );
         assert_eq!(v(r#"&"default""#), Value::StringName("default".into()));
         assert_eq!(v(r#"^"Group/Coin""#), Value::NodePath("Group/Coin".into()));
         assert_eq!(v(r#""é""#), Value::String("é".into()));
@@ -381,7 +399,10 @@ mod tests {
     #[test]
     fn collections() {
         assert_eq!(v("[]"), Value::Array(vec![]));
-        assert_eq!(v("[1, 2,]"), Value::Array(vec![Value::Int(1), Value::Int(2)]));
+        assert_eq!(
+            v("[1, 2,]"), 
+            Value::Array(vec![Value::Int(1), Value::Int(2)])
+        );
         let d = v("{\n\"loop\": true,\n\"speed\": 8.0\n}");
         assert_eq!(d.get("loop"), Some(&Value::Bool(true)));
         assert_eq!(d.get("speed").and_then(Value::as_f64), Some(8.0));

@@ -129,7 +129,6 @@ impl ProjectConfig {
 
     /// `run/main_scene`, which recent Godot versions write as a uid://
     /// string and older ones as a res:// path.
-    #[allow(dead_code)] // used from step 4
     pub fn main_scene(&self) -> Option<String> {
         self.get_string("application", "run/main_scene")
     }

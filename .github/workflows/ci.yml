@@ -24,15 +24,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-      - name: Generate build directory
-        run: cargo run --release -- build tests/projects/hello --out build/hello --emit-only
-      - name: Build ROM with BlocksDS
+      - name: Generate build directories
         run: |
-          docker run --rm -v "$PWD:/work" -w /work/build/hello \
-            --user "$(id -u):$(id -g)" \
-            skylyrac/blocksds:slim-latest make
-          ls -l build/hello/*.nds
+          cargo run --release -- build tests/projects/hello --out build/hello --emit-only
+          cargo run --release -- build tests/projects/sprites --out build/sprites --emit-only
+      - name: Build ROMs with BlocksDS
+        run: |
+          for p in hello sprites; do
+            docker run --rm -v "$PWD:/work" -w /work/build/$p \
+              --user "$(id -u):$(id -g)" \
+              skylyrac/blocksds:slim-latest make
+            ls -l build/$p/*.nds
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: hello-ds-rom
-          path: build/hello/*.nds
+          name: test-roms
+          path: build/*/*.nds

@@ -2,8 +2,6 @@
 //! Parser for Godot's text value syntax: the part after `=` in
 //! `.tscn`, `.tres` and `project.godot` files.
 
-#![allow(dead_code)]
-
 #[derive(Debug, Clone, PartialEq)]
 pub enum Value {
     Nil,
@@ -368,6 +366,13 @@ impl Value {
     pub fn as_vector2(&self) -> Option<(f64, f64)> {
         match self.call_args("Vector2")? {
             [x, y] => Some((x.as_f64()?, y.as_f64()?)),
+            _ => None,
+        }
+    }
+
+    pub fn as_rect2(&self) -> Option<(f64, f64, f64, f64)> {
+        match self.call_args("Rect2")? {
+            [x, y, w, h] => Some((x.as_f64()?, y.as_f64()?, w.as_f64()?, h.as_f64()?)),
             _ => None,
         }
     }

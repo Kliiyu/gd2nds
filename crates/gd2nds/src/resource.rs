@@ -3,8 +3,6 @@
 //! `.tscn` and `.tres`: a list of `[tag key=value ...]` sections, each
 //! followed by `key = value` property lines.
 
-#![allow(dead_code)]
-
 use std::fmt;
 
 use crate::variant::{parse_value, parse_value_prefix, Value};
@@ -33,6 +31,7 @@ impl Section {
         self.attrs.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }
 
+    #[allow(dead_code)] // only tests use it so far
     pub fn prop(&self, key: &str) -> Option<&Value> {
         self.props.iter().find(|(k, _)| k == key).map(|(_, v)| v)
     }

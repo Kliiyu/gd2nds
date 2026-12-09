@@ -7,6 +7,7 @@
 
 mod emit;
 mod project;
+mod resource;
 mod variant;
 
 use std::path::{Path, PathBuf};

@@ -2,6 +2,7 @@
 //! Parser for Godot's text value syntax: the part after `=` in
 //! `.tscn`, `.tres` and `project.godot` files.
 
+// The scene loader in step 4 is the first user of the helpers below.
 #![allow(dead_code)]
 
 #[derive(Debug, Clone, PartialEq)]
@@ -20,7 +21,10 @@ pub enum Value {
     Dictionary(Vec<(Value, Value)>),
     /// `Name(arg, ...)`: Vector2, Rect2, Color, ExtResource,
     /// SubResource, PackedStringArray, Array[int], ...
-    Call { name: String, args: Vec<Value> },
+    Call {
+        name: String,
+        args: Vec<Value>,
+    },
 }
 
 #[derive(Debug, PartialEq)]
@@ -31,7 +35,10 @@ pub struct ValueError {
 }
 
 pub fn parse_value(text: &str) -> Result<Value, ValueError> {
-    let mut p = Parser { src: text.as_bytes(), pos: 0 };
+    let mut p = Parser {
+        src: text.as_bytes(),
+        pos: 0,
+    };
     let value = p.value()?;
     p.skip_ws();
     if p.pos != p.src.len() {
@@ -40,12 +47,23 @@ pub fn parse_value(text: &str) -> Result<Value, ValueError> {
     Ok(value)
 }
 
+/// Parse one value at the start of `text`; return it and the byte
+/// offset just past it.
+pub fn parse_value_prefix(text: &str) -> Result<(Value, usize), ValueError> {
+    let mut p = Parser {
+        src: text.as_bytes(),
+        pos: 0,
+    };
+    let value = p.value()?;
+    Ok((value, p.pos))
+}
+
 struct Parser<'a> {
     src: &'a [u8],
     pos: usize,
 }
 
-impl Parser <'_> {
+impl Parser<'_> {
     fn peek(&self) -> Option<u8> {
         self.src.get(self.pos).copied()
     }
@@ -57,7 +75,10 @@ impl Parser <'_> {
     }
 
     fn error(&self, message: &str) -> ValueError {
-        ValueError { offset: self.pos, message: message.to_string() }
+        ValueError {
+            offset: self.pos,
+            message: message.to_string(),
+        }
     }
 
     fn expect(&mut self, c: u8) -> Result<(), ValueError> {
@@ -122,10 +143,10 @@ impl Parser <'_> {
         })
     }
 
-    // The current byte is ". Step past it, then collect bytes until the closing ". 
-    // On a backslash, look at the next byte: n becomes a newline, t a tab, " and \ themselves, 
-    // and uXXXX the Unicode character with that hex code (use u32::from_str_radix and char::from_u32). 
-    // Reaching the end of the text first is an error "unterminated string". Convert the bytes with String::from_utf8. 
+    // The current byte is ". Step past it, then collect bytes until the closing ".
+    // On a backslash, look at the next byte: n becomes a newline, t a tab, " and \ themselves,
+    // and uXXXX the Unicode character with that hex code (use u32::from_str_radix and char::from_u32).
+    // Reaching the end of the text first is an error "unterminated string". Convert the bytes with String::from_utf8.
     // Note that real newlines inside a string are allowed and kept.
     fn string(&mut self) -> Result<String, ValueError> {
         // Step past the opening quote.
@@ -175,10 +196,10 @@ impl Parser <'_> {
         Ok(ch)
     }
 
-    // The opening bracket is already consumed. 
-    // Loop: skip whitespace; if the next byte is close, step past it and return. 
-    // Otherwise parse a value(), skip whitespace, and then either step past a , and loop again, 
-    // or call self.expect(close) and return. This accepts [], [1, 2] and a trailing comma [1, 2,]. 
+    // The opening bracket is already consumed.
+    // Loop: skip whitespace; if the next byte is close, step past it and return.
+    // Otherwise parse a value(), skip whitespace, and then either step past a , and loop again,
+    // or call self.expect(close) and return. This accepts [], [1, 2] and a trailing comma [1, 2,].
     // You will reuse it for call arguments with close = b')'.
     fn list(&mut self, close: u8) -> Result<Vec<Value>, ValueError> {
         let mut items = Vec::new();
@@ -201,8 +222,8 @@ impl Parser <'_> {
     }
 
     // The current byte is { (value() does not step past it for you, unlike arrays).
-    // Step past it, then work like list with }, 
-    // but each entry is value() : value(); use self.expect(b':') between them. 
+    // Step past it, then work like list with },
+    // but each entry is value() : value(); use self.expect(b':') between them.
     // Return Value::Dictionary.
     fn dictionary(&mut self) -> Result<Value, ValueError> {
         // Step past the opening {.
@@ -210,7 +231,7 @@ impl Parser <'_> {
         let mut entries = Vec::new();
         loop {
             self.skip_ws();
-            if self.peek() = Some(b'}') {
+            if self.peek() == Some(b'}') {
                 self.pos += 1;
                 return Ok(Value::Dictionary(entries));
             }
@@ -273,9 +294,55 @@ impl Parser <'_> {
             name.push_str(std::str::from_utf8(&self.src[type_start..self.pos]).unwrap());
         }
 
+        if name == "Object" {
+            return self.object();
+        }
+
         self.expect(b'(')?;
         let args = self.list(b')')?;
         Ok(Value::Call { name, args })
+    }
+
+    /// `Object(InputEventKey,"keycode":65,"pressed":false,...)`: a class
+    /// name, then `key: value` pairs. Godot writes input events this way
+    /// in the `[input]` section of project.godot.
+    fn object(&mut self) -> Result<Value, ValueError> {
+        self.expect(b'(')?;
+        self.skip_ws();
+        let start = self.pos;
+        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_') {
+            self.pos += 1;
+        }
+        let class = std::str::from_utf8(&self.src[start..self.pos])
+            .unwrap()
+            .to_string();
+
+        let mut props = Vec::new();
+        loop {
+            self.skip_ws();
+            match self.peek() {
+                Some(b')') => {
+                    self.pos += 1;
+                    break;
+                }
+                Some(b',') => {
+                    self.pos += 1;
+                    self.skip_ws();
+                    if self.peek() == Some(b')') {
+                        continue;
+                    }
+                    let key = self.value()?;
+                    self.expect(b':')?;
+                    let value = self.value()?;
+                    props.push((key, value));
+                }
+                _ => return Err(self.error("expected ',' or ')' in Object(...)")),
+            }
+        }
+        Ok(Value::Call {
+            name: "Object".to_string(),
+            args: vec![Value::String(class), Value::Dictionary(props)],
+        })
     }
 }
 
@@ -360,7 +427,10 @@ mod tests {
 
     #[test]
     fn strings() {
-        assert_eq!(v(r#""a \"b\" \\ \n""#), Value::String("a \"b\" \\ \n".into()));
+        assert_eq!(
+            v(r#""a \"b\" \\ \n""#),
+            Value::String("a \"b\" \\ \n".into())
+        );
         assert_eq!(v(r#"&"default""#), Value::StringName("default".into()));
         assert_eq!(v(r#"^"Group/Coin""#), Value::NodePath("Group/Coin".into()));
         assert_eq!(v(r#""é""#), Value::String("é".into()));
@@ -381,7 +451,10 @@ mod tests {
     #[test]
     fn collections() {
         assert_eq!(v("[]"), Value::Array(vec![]));
-        assert_eq!(v("[1, 2,]"), Value::Array(vec![Value::Int(1), Value::Int(2)]));
+        assert_eq!(
+            v("[1, 2,]"),
+            Value::Array(vec![Value::Int(1), Value::Int(2)])
+        );
         let d = v("{\n\"loop\": true,\n\"speed\": 8.0\n}");
         assert_eq!(d.get("loop"), Some(&Value::Bool(true)));
         assert_eq!(d.get("speed").and_then(Value::as_f64), Some(8.0));
@@ -404,6 +477,14 @@ mod tests {
 }]"#);
         let Value::Array(list) = &anims else { panic!() };
         assert_eq!(list[0].get("name").and_then(Value::as_str), Some("default"));
+    }
+
+    #[test]
+    fn input_events() {
+        let ev = v(r#"Object(InputEventKey,"device":-1,"keycode":65,"script":null)"#);
+        let args = ev.call_args("Object").unwrap();
+        assert_eq!(args[0].as_str(), Some("InputEventKey"));
+        assert_eq!(args[1].get("keycode"), Some(&Value::Int(65)));
     }
 
     #[test]

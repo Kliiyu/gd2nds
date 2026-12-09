@@ -11,7 +11,7 @@ config_version=5
 [application]
 
 config/name="Sprites"
-run/main_scene="uid://rcw8nya51i5f"
+run/main_scene="uid://bq3l2k8m1x0ce"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
 [display]

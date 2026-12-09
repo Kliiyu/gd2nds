@@ -1,25 +1,31 @@
 //! main.rs
 //! gd2nds: compile a Godot 4 project into a Nintendo DS ROM.
 //!
-//! Milestone 1 ("Hello ROM") proves the toolchain end to end: it reads
-//! `project.godot`, writes a BlocksDS build directory with the C runtime and a
-//! test `main.c`, and runs `make` to produce a `.nds` file.
+//! Milestone 2 reads `project.godot` and the main scene, converts its
+//! sprites to DS graphics, writes a BlocksDS build directory with the C
+//! runtime and the generated scene, and runs `make` to produce a `.nds` file.
 
 mod emit;
+mod gfx;
 mod project;
 mod resource;
+mod scene;
+mod sprites;
 mod variant;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
 use project::{ProjectConfig, TARGET_GODOT_VERSION};
+use scene::Scene;
+use sprites::SpritePlan;
 
 const USAGE: &str = "\
 gd2nds - compile a Godot 4 project into a Nintendo DS ROM
 
 Usage:
   gd2nds build <project_dir> [--out <dir>] [--emit-only]
+  gd2nds dump-scene <project_dir>
   gd2nds --version
   gd2nds --help
 
@@ -44,6 +50,13 @@ fn main() -> ExitCode {
             Ok(build_args) => run_build(build_args),
             Err(message) => {
                 eprintln!("error: {message}\n\n{USAGE}");
+                ExitCode::from(2)
+            }
+        },
+        Some("dump-scene") => match args.get(1..) {
+            Some([dir]) => run_dump_scene(Path::new(dir)),
+            _ => {
+                eprintln!("error: dump-scene needs one project directory\n\n{USAGE}");
                 ExitCode::from(2)
             }
         },
@@ -106,10 +119,30 @@ fn run_build(args: BuildArgs) -> ExitCode {
         None => eprintln!("warning: project.godot does not record a Godot version"),
     }
 
+    let (scene_name, plan) = match load_main_scene(&args.project_dir, &config) {
+        Ok(Some((scene, plan))) => {
+            let name = scene
+                .path
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            (name, plan)
+        }
+        Ok(None) => {
+            eprintln!("warning: the project has no main scene; the ROM will show nothing");
+            ("no main scene".to_string(), SpritePlan::default())
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+
     let build_dir = args
         .out_dir
         .unwrap_or_else(|| args.project_dir.join(".gd2nds").join("build"));
-    let output = match emit::emit(&config, &build_dir) {
+    let output = match emit::emit(&config, &plan, &scene_name, &build_dir) {
         Ok(output) => output,
         Err(e) => {
             eprintln!("error: could not write {}: {e}", build_dir.display());
@@ -128,6 +161,87 @@ fn run_build(args: BuildArgs) -> ExitCode {
     }
 
     run_make(&output.build_dir, &output.rom_name)
+}
+
+/// Load the main scene and plan its sprites. Ok(None) if there is no main scene.
+fn load_main_scene(
+    project_dir: &Path,
+    config: &ProjectConfig,
+) -> Result<Option<(Scene, SpritePlan)>, String> {
+    let Some(path) = scene::main_scene_path(project_dir, config)? else {
+        return Ok(None);
+    };
+    let scene = Scene::load(project_dir, &path).map_err(|e| e.to_string())?;
+    let plan = sprites::plan_sprites(&scene).map_err(|e| e.to_string())?;
+    Ok(Some((scene, plan)))
+}
+
+/// Print the main scene's node table and sprite plan, for debugging.
+fn run_dump_scene(project_dir: &Path) -> ExitCode {
+    let config = match ProjectConfig::load(project_dir) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("error: {}: {e}", project_dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let (scene, plan) = match load_main_scene(project_dir, &config) {
+        Ok(Some(loaded)) => loaded,
+        Ok(None) => {
+            eprintln!("error: the project has no main scene (run/main_scene)");
+            return ExitCode::FAILURE;
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!("{}", scene.path.display());
+    println!("\nNodes:");
+    for (i, node) in scene.nodes.iter().enumerate() {
+        let parent = node.parent.map_or("-".to_string(), |p| p.to_string());
+        let (x, y) = node.global_position;
+        let hidden = if node.global_visible { "" } else { "  hidden" };
+        println!(
+            "  {i:<3}{:<12}{:<18}parent {parent:<4}at ({x}, {y}){hidden}",
+            node.name, node.type_name
+        );
+    }
+
+    println!(
+        "\nGraphics ({} palette colours):",
+        plan.palette.colors().len() - 1
+    );
+    for (i, g) in plan.graphics.iter().enumerate() {
+        println!(
+            "  {i:<3}{} in a {}x{} shape",
+            plan.graphic_sources[i], g.shape.width, g.shape.height
+        );
+    }
+
+    println!("\nSprites:");
+    for s in &plan.sprites {
+        let state = if s.playing { "playing" } else { "still" };
+        println!(
+            "  {:<12}at ({}, {}), {} frame(s), {state}{}",
+            s.name,
+            s.x,
+            s.y,
+            s.frames.len(),
+            if s.flip_h { ", flip_h" } else { "" }
+        );
+        for f in &s.frames {
+            println!(
+                "      graphic {} top-left ({}, {}) for {} ticks",
+                f.graphic,
+                s.x + f.dx,
+                s.y + f.dy,
+                f.ticks
+            );
+        }
+    }
+    ExitCode::SUCCESS
 }
 
 fn run_make(build_dir: &Path, rom_name: &str) -> ExitCode {

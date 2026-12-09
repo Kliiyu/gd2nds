@@ -24,7 +24,6 @@ fn emit_only_writes_a_blocksds_build_dir() {
         "Makefile",
         "source/main.c",
         "source/gd2nds_project.h",
-        "source/scene_main.c",
         "runtime/include/gdds/gdds.h",
         "runtime/src/gdds.c",
     ] {
@@ -38,6 +37,9 @@ fn emit_only_writes_a_blocksds_build_dir() {
 
     let header = std::fs::read_to_string(out.join("source/gd2nds_project.h")).unwrap();
     assert!(header.contains("#define GD2NDS_PROJECT_NAME \"Hello DS\""));
+    assert!(!header.contains("GD2NDS_MAIN_SCENE"));
+    assert!(makefile.contains("NITROFSDIR\t:= nitrofs"));
+    assert!(out.join("nitrofs/scenes").is_dir());
 
     std::fs::remove_dir_all(&out).unwrap();
 }
@@ -57,10 +59,39 @@ fn emits_the_sprites_scene() {
         .expect("run gd2nds");
     assert!(status.success());
 
-    let scene = std::fs::read_to_string(out.join("source/scene_main.c")).unwrap();
-    assert!(scene.contains("const gd_scene scene_main"));
-    assert!(scene.contains("{64, 96, frames_0, 1, 0, false, false, false, false}, /* Player */"));
-    assert!(scene.contains("{180, 120, frames_2, 2, 0, false, false, true, true}, /* Enemy */"));
+    let header = std::fs::read_to_string(out.join("source/gd2nds_project.h")).unwrap();
+    assert!(header.contains("#define GD2NDS_MAIN_SCENE \"res://main.tscn\""));
+
+    // The scene is packed with the BIOS LZ77 format: 0x10, then the
+    // unpacked size. The unpacked file starts with "GDSC".
+    let scene = std::fs::read(out.join("nitrofs/scenes/main.scn")).unwrap();
+    assert_eq!(scene[0], 0x10);
+    assert_eq!(scene.len() % 4, 0);
+    assert!(!out.join("source/scene_main.c").exists());
+
+    std::fs::remove_dir_all(&out).unwrap();
+}
+
+#[test]
+fn packs_every_scene_into_nitrofs() {
+    let out = std::env::temp_dir().join(format!("gd2nds-transforms-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&out);
+
+    let output = Command::new(env!("CARGO_BIN_EXE_gd2nds"))
+        .arg("build")
+        .arg(repo_root().join("tests/projects/transforms"))
+        .arg("--out")
+        .arg(&out)
+        .arg("--emit-only")
+        .output()
+        .expect("run gd2nds");
+    assert!(output.status.success());
+    // Nothing in the test scene is cut off or over a limit.
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!stderr.contains("warning"), "{stderr}");
+
+    assert!(out.join("nitrofs/scenes/main.scn").is_file());
+    assert!(out.join("nitrofs/scenes/levels/second.scn").is_file());
 
     std::fs::remove_dir_all(&out).unwrap();
 }

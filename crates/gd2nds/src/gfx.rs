@@ -156,7 +156,7 @@ pub fn pick_shape(w: u32, h: u32) -> Result<Shape, GfxError> {
         })
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Graphic {
     pub shape: Shape,
     /// Size of the real image inside the shape; needed for centring.

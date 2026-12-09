@@ -3,18 +3,26 @@
 //! plan: which graphics each sprite shows, where, and for how long.
 //! A Sprite2D is planned as a one-frame animation that never advances,
 //! so the runtime only needs one kind of sprite.
+//!
+//! Where a sprite sits is not planned here: the runtime works that out
+//! from its node's transform every frame, so scripts can move nodes later.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
 use image::RgbaImage;
 
 use crate::gfx::{self, Graphic, Palette, Region};
 use crate::scene::{Node, Scene, SceneError};
+use crate::transform::{Transform2D, FX_ONE};
 use crate::variant::{ResourceRef, Value};
 
 /// The DS has 128 OAM entries per screen.
 pub const MAX_SPRITES: usize = 128;
+
+/// Each DS engine has 32 affine matrices for rotated, scaled or skewed
+/// sprites. Sprites with the same matrix share one.
+pub const MAX_AFFINE_MATRICES: usize = 32;
 
 /// Frames per second the runtime advances animations at.
 const TICKS_PER_SECOND: f64 = 60.0;
@@ -32,9 +40,8 @@ pub struct SpritePlan {
 #[derive(Debug)]
 pub struct PlannedSprite {
     pub name: String,
-    /// The node's global position, rounded to whole pixels.
-    pub x: i32,
-    pub y: i32,
+    /// Index into `Scene::nodes` of the node this sprite draws.
+    pub node: usize,
     pub flip_h: bool,
     pub flip_v: bool,
     pub frames: Vec<PlannedFrame>,
@@ -70,14 +77,12 @@ pub fn plan_sprites(scene: &Scene) -> Result<SpritePlan, SceneError> {
         graphics: HashMap::new(),
     };
 
-    // Tree order is draw order: later nodes draw on top.
-    for node in &scene.nodes {
-        if !node.global_visible {
-            continue;
-        }
+    // Tree order is draw order: later nodes draw on top. Hidden sprites are
+    // planned too, so a script can show them later.
+    for (index, node) in scene.nodes.iter().enumerate() {
         let sprite = match node.type_name.as_str() {
-            "Sprite2D" => b.sprite2d(node)?,
-            "AnimatedSprite2D" => b.animated_sprite2d(node)?,
+            "Sprite2D" => b.sprite2d(index, node)?,
+            "AnimatedSprite2D" => b.animated_sprite2d(index, node)?,
             _ => None,
         };
         b.plan.sprites.extend(sprite);
@@ -92,11 +97,90 @@ pub fn plan_sprites(scene: &Scene) -> Result<SpritePlan, SceneError> {
             ),
         ));
     }
+    check_affine(scene, &b.plan)?;
     Ok(b.plan)
 }
 
+/// The matrix the runtime gives a rotated, scaled or skewed sprite: the
+/// node's linear transform with the flips folded in, since the hardware
+/// ignores the flip bits on affine sprites. None for sprites that only move.
+pub fn affine_matrix(global: &Transform2D, flip_h: bool, flip_v: bool) -> Option<[i32; 4]> {
+    if global.is_translation() {
+        return None;
+    }
+    let mut lin = global.linear();
+    if flip_h {
+        lin.x = (-lin.x.0, -lin.x.1);
+    }
+    if flip_v {
+        lin.y = (-lin.y.0, -lin.y.1);
+    }
+    Some(lin.linear_fx())
+}
+
+/// Check what the DS cannot draw: more distinct affine matrices than it
+/// has (an error that names the sprites), and transformed images that
+/// spill out of their double-size box (a warning, since they still show).
+fn check_affine(scene: &Scene, plan: &SpritePlan) -> Result<(), SceneError> {
+    let mut matrices: BTreeMap<[i32; 4], Vec<&str>> = BTreeMap::new();
+    for sprite in &plan.sprites {
+        let node = &scene.nodes[sprite.node];
+        let Some(m) = affine_matrix(&node.global, sprite.flip_h, sprite.flip_v) else {
+            continue;
+        };
+        if !node.global_visible {
+            continue;
+        }
+        matrices.entry(m).or_default().push(&sprite.name);
+
+        // The box is twice the shape, centred on the shape's centre, and the
+        // matrix (flips included) maps the image's corners into it.
+        let [a, b, c, d] = m.map(|v| v as f64 / FX_ONE as f64);
+        let lin = Transform2D {
+            x: (a, b),
+            y: (c, d),
+            origin: (0.0, 0.0),
+        };
+        let clipped = sprite.frames.iter().any(|f| {
+            let g = &plan.graphics[f.graphic];
+            let (cx, cy) = (g.shape.width as f64 / 2.0, g.shape.height as f64 / 2.0);
+            [(0, 0), (g.width, 0), (0, g.height), (g.width, g.height)]
+                .iter()
+                .any(|&(x, y)| {
+                    let (sx, sy) = lin.apply((x as f64 - cx, y as f64 - cy));
+                    sx.abs() > g.shape.width as f64 + 0.5 || sy.abs() > g.shape.height as f64 + 0.5
+                })
+        });
+        if clipped {
+            eprintln!(
+                "warning: {}:{}: {}: the DS draws a transformed sprite in a box twice its \
+                 size, and this rotation or scale goes past it, so the edges will be cut off",
+                scene.path.display(),
+                node.line,
+                sprite.name
+            );
+        }
+    }
+
+    if matrices.len() > MAX_AFFINE_MATRICES {
+        let groups: Vec<String> = matrices.values().map(|names| names.join(" + ")).collect();
+        return Err(scene.error(
+            0,
+            format!(
+                "{} sprites are rotated, scaled or skewed in {} different ways, but the DS \
+                 has only {MAX_AFFINE_MATRICES} transform slots; sprites with the same \
+                 rotation, scale, skew and flips share one. The groups are: {}",
+                matrices.values().map(Vec::len).sum::<usize>(),
+                matrices.len(),
+                groups.join(", ")
+            ),
+        ));
+    }
+    Ok(())
+}
+
 impl Builder<'_> {
-    fn sprite2d(&mut self, node: &Node) -> Result<Option<PlannedSprite>, SceneError> {
+    fn sprite2d(&mut self, index: usize, node: &Node) -> Result<Option<PlannedSprite>, SceneError> {
         // A Sprite2D with no texture draws nothing.
         let Some(texture) = node.prop("texture") else {
             return Ok(None);
@@ -120,10 +204,14 @@ impl Builder<'_> {
         }
 
         let frame = self.frame(node, path, region, 0)?;
-        Ok(Some(self.sprite(node, vec![frame], 0, false, false)))
+        Ok(Some(self.sprite(index, node, vec![frame], 0, false, false)))
     }
 
-    fn animated_sprite2d(&mut self, node: &Node) -> Result<Option<PlannedSprite>, SceneError> {
+    fn animated_sprite2d(
+        &mut self,
+        index: usize,
+        node: &Node,
+    ) -> Result<Option<PlannedSprite>, SceneError> {
         let Some(frames_value) = node.prop("sprite_frames") else {
             return Ok(None);
         };
@@ -221,22 +309,23 @@ impl Builder<'_> {
         } else {
             (node.f64_prop("frame", 0.0) as usize).min(frames.len() - 1)
         };
-        Ok(Some(self.sprite(node, frames, start, playing, looping)))
+        Ok(Some(
+            self.sprite(index, node, frames, start, playing, looping),
+        ))
     }
 
     fn sprite(
         &self,
+        index: usize,
         node: &Node,
         frames: Vec<PlannedFrame>,
         start_frame: usize,
         playing: bool,
         looping: bool,
     ) -> PlannedSprite {
-        let (x, y) = node.global_position;
         PlannedSprite {
             name: node.name.clone(),
-            x: x.round() as i32,
-            y: y.round() as i32,
+            node: index,
             flip_h: node.flip_h(),
             flip_v: node.flip_v(),
             frames,
@@ -371,9 +460,9 @@ mod tests {
         let names: Vec<&str> = plan.sprites.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Player", "Coin", "Enemy"]);
 
-        // player.png is 16x16, centred on (64, 96).
+        // player.png is 16x16, centred on its node.
         let player = &plan.sprites[0];
-        assert_eq!((player.x, player.y), (64, 96));
+        assert_eq!(scene.nodes[player.node].name, "Player");
         assert_eq!((player.frames[0].dx, player.frames[0].dy), (-8, -8));
         assert!(!player.playing);
 
@@ -382,7 +471,7 @@ mod tests {
         assert_eq!(plan.graphics.len(), 3);
 
         let coin = &plan.sprites[1];
-        assert_eq!((coin.x, coin.y), (120, 40));
+        assert_eq!(coin.node, 3);
         assert!(coin.flip_v);
 
         // 1.0 / 8 fps = 7.5 frames at 60 Hz, rounded to 8.
@@ -390,5 +479,58 @@ mod tests {
         assert!(enemy.playing && enemy.looping);
         assert_eq!(enemy.frames.len(), 2);
         assert!(enemy.frames.iter().all(|f| f.ticks == 8 && f.dx == -8));
+    }
+
+    fn plan_text(text: &str) -> Result<SpritePlan, SceneError> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/sprites");
+        let scene = Scene::parse(&dir, &dir.join("t.tscn"), text)?;
+        plan_sprites(&scene)
+    }
+
+    fn rotated_sprites(count: usize) -> String {
+        let mut text = String::from(
+            "[gd_scene format=3]\n\
+             [ext_resource type=\"Texture2D\" path=\"res://sprites/player.png\" id=\"1\"]\n\
+             [node name=\"Main\" type=\"Node2D\"]\n",
+        );
+        for i in 0..count {
+            text.push_str(&format!(
+                "[node name=\"S{i}\" type=\"Sprite2D\" parent=\".\"]\n\
+                 rotation = {}\ntexture = ExtResource(\"1\")\n",
+                0.1 * (i + 1) as f64
+            ));
+        }
+        text
+    }
+
+    #[test]
+    fn hidden_sprites_are_planned() {
+        let plan = plan_text(
+            "[gd_scene format=3]\n\
+             [ext_resource type=\"Texture2D\" path=\"res://sprites/player.png\" id=\"1\"]\n\
+             [node name=\"Main\" type=\"Node2D\"]\nvisible = false\n\
+             [node name=\"S\" type=\"Sprite2D\" parent=\".\"]\ntexture = ExtResource(\"1\")\n",
+        )
+        .unwrap();
+        assert_eq!(plan.sprites.len(), 1);
+    }
+
+    #[test]
+    fn flips_fold_into_the_affine_matrix() {
+        let t = Transform2D::new(0.0, (2.0, 2.0), 0.0, (0.0, 0.0));
+        assert_eq!(affine_matrix(&t, true, false), Some([-8192, 0, 0, 8192]));
+        assert_eq!(affine_matrix(&Transform2D::IDENTITY, true, true), None);
+    }
+
+    #[test]
+    fn allows_32_affine_matrices() {
+        assert!(plan_text(&rotated_sprites(32)).is_ok());
+    }
+
+    #[test]
+    fn names_sprites_past_32_affine_matrices() {
+        let err = plan_text(&rotated_sprites(33)).unwrap_err();
+        assert!(err.message.contains("33 different ways"), "{err}");
+        assert!(err.message.contains("S32"), "{err}");
     }
 }

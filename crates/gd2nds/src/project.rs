@@ -134,3 +134,51 @@ impl ProjectConfig {
         self.get_string("application", "run/main_scene")
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SAMPLE: &str = r#"; Engine configuration file.
+config_version=5
+
+[application]
+
+config/name="Hello \"DS\""
+config/features=PackedStringArray("4.7", "GL Compatibility")
+
+[input]
+
+jump={
+"deadzone": 0.5,
+"events": []
+}
+"#;
+
+    #[test]
+    fn reads_name_and_version() {
+        let cfg = ProjectConfig::parse(SAMPLE).unwrap();
+        assert_eq!(cfg.name(), "Hello \"DS\"");
+        assert_eq!(cfg.godot_version().as_deref(), Some("4.7"));
+        assert_eq!(cfg.features(), vec!["4.7", "GL Compatibility"]);
+    }
+
+    #[test]
+    fn reads_multiline_values() {
+        let cfg = ProjectConfig::parse(SAMPLE).unwrap();
+        let jump = cfg.get("input", "jump").unwrap();
+        assert_eq!(jump.get("deadzone").and_then(Value::as_f64), Some(0.5));
+    }
+
+    #[test]
+    fn rejects_godot3_projects() {
+        let err = ProjectConfig::parse("config_version=4\n").unwrap_err();
+        assert!(matches!(err, ProjectError::NotGodot4 { .. }));
+    }
+
+    #[test]
+    fn missing_name_falls_back() {
+        let cfg = ProjectConfig::parse("config_version=5\n").unwrap();
+        assert_eq!(cfg.name(), "Untitled");
+    }
+}

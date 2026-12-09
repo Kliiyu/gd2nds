@@ -474,6 +474,14 @@ mod tests {
     }
 
     #[test]
+    fn input_events() {
+        let ev = v(r#"Object(InputEventKey,"device":-1,"keycode":65,"script":null)"#);
+        let args = ev.call_args("Object").unwrap();
+        assert_eq!(args[0].as_str(), Some("InputEventKey"));
+        assert_eq!(args[1].get("keycode"), Some(&Value::Int(65)));
+    }
+
+    #[test]
     fn errors_point_at_the_problem() {
         assert_eq!(parse_value("[1, 2").unwrap_err().offset, 5);
         assert!(parse_value("\"open").is_err());

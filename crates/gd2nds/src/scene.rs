@@ -1,6 +1,6 @@
 //! scene.rs
 //! Loads a `.tscn` into a flat node table: resources by id, nodes with
-//! parent indices, and each node's position on screen.
+//! parent indices, and each node's local and global 2D transform.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 
 use crate::project::ProjectConfig;
 use crate::resource::{self, Section};
+use crate::transform::Transform2D;
 use crate::variant::Value;
 
 #[derive(Debug)]
@@ -66,9 +67,13 @@ pub struct Node {
     /// Index into `Scene::nodes`; None for the root.
     pub parent: Option<usize>,
     pub props: Vec<(String, Value)>,
-    /// Position on screen, after adding up the parents' positions.
-    pub global_position: (f64, f64),
-    /// False if this node or any parent has `visible = false`.
+    /// Position, rotation, scale and skew relative to the parent. Identity
+    /// for nodes that are not 2D, such as a plain `Node`.
+    pub local: Transform2D,
+    /// Where the node ends up on screen: the parents' transforms applied
+    /// to `local`, up to the nearest node that is not 2D.
+    pub global: Transform2D,
+    /// False if this node or a 2D parent has `visible = false`.
     pub global_visible: bool,
     pub line: usize,
 }
@@ -99,6 +104,31 @@ impl Node {
             .unwrap_or((0.0, 0.0))
     }
 
+    /// Radians, as Godot saves them.
+    pub fn rotation(&self) -> f64 {
+        self.f64_prop("rotation", 0.0)
+    }
+
+    pub fn scale(&self) -> (f64, f64) {
+        self.prop("scale")
+            .and_then(Value::as_vector2)
+            .unwrap_or((1.0, 1.0))
+    }
+
+    /// Radians, as Godot saves them.
+    pub fn skew(&self) -> f64 {
+        self.f64_prop("skew", 0.0)
+    }
+
+    /// The node's position on screen.
+    pub fn global_position(&self) -> (f64, f64) {
+        self.global.origin
+    }
+
+    pub fn is_canvas_item(&self) -> bool {
+        is_canvas_item(&self.type_name)
+    }
+
     pub fn offset(&self) -> (f64, f64) {
         self.prop("offset")
             .and_then(Value::as_vector2)
@@ -122,9 +152,9 @@ impl Node {
     }
 }
 
-/// Node types that have a 2D position, so their children are placed
+/// Node types that have a 2D transform, so their children are placed
 /// relative to them. Grows as node types arrive.
-fn is_canvas_item(type_name: &str) -> bool {
+pub fn is_canvas_item(type_name: &str) -> bool {
     matches!(type_name, "Node2D" | "Sprite2D" | "AnimatedSprite2D")
 }
 
@@ -235,7 +265,8 @@ impl Scene {
                         type_name,
                         parent,
                         props: section.props.clone(),
-                        global_position: (0.0, 0.0),
+                        local: Transform2D::IDENTITY,
+                        global: Transform2D::IDENTITY,
                         global_visible: true,
                         line: section.line,
                     });
@@ -253,39 +284,33 @@ impl Scene {
         Ok(scene)
     }
 
-    /// Fill in `global_position` and `global_visible`. Parents always come
+    /// Fill in `local`, `global` and `global_visible`. Parents always come
     /// before their children, so one pass in order is enough.
+    ///
+    /// Like Godot, a node that is not 2D (a plain `Node`) breaks both chains:
+    /// its 2D children are placed and shown as if they had no parent.
     fn compute_globals(&mut self) {
         for i in 0..self.nodes.len() {
             let node = &self.nodes[i];
-            for key in ["rotation", "scale", "skew"] {
-                if node.prop(key).is_some() {
-                    eprintln!(
-                        "warning: {}:{}: {}: {key} is ignored for now",
-                        self.path.display(),
-                        node.line,
-                        node.name
-                    );
-                }
+            if !node.is_canvas_item() {
+                let node = &mut self.nodes[i];
+                node.local = Transform2D::IDENTITY;
+                node.global = Transform2D::IDENTITY;
+                node.global_visible = true;
+                continue;
             }
 
-            let local = node.position();
-            let (base, parent_visible) = match node.parent {
-                Some(p) => {
-                    let parent = &self.nodes[p];
-                    let base = if is_canvas_item(&parent.type_name) {
-                        parent.global_position
-                    } else {
-                        (0.0, 0.0)
-                    };
-                    (base, parent.global_visible)
-                }
-                None => ((0.0, 0.0), true),
+            let local =
+                Transform2D::new(node.rotation(), node.scale(), node.skew(), node.position());
+            let (base, parent_visible) = match node.parent.map(|p| &self.nodes[p]) {
+                Some(parent) if parent.is_canvas_item() => (parent.global, parent.global_visible),
+                _ => (Transform2D::IDENTITY, true),
             };
             let visible = parent_visible && node.visible();
 
             let node = &mut self.nodes[i];
-            node.global_position = (base.0 + local.0, base.1 + local.1);
+            node.local = local;
+            node.global = base * local;
             node.global_visible = visible;
         }
     }
@@ -321,9 +346,10 @@ pub fn res_path(project_dir: &Path, res: &str) -> Option<PathBuf> {
     Some(project_dir.join(rel))
 }
 
-/// Find the `.tscn` whose header declares `uid`, by scanning the project.
-pub fn find_scene_by_uid(project_dir: &Path, uid: &str) -> Option<PathBuf> {
-    let needle = format!("uid=\"{uid}\"");
+/// Every `.tscn` in the project, sorted, skipping Godot's and gd2nds's
+/// own folders.
+pub fn scene_files(project_dir: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
     let mut stack = vec![project_dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
         let Ok(entries) = std::fs::read_dir(&dir) else {
@@ -337,16 +363,29 @@ pub fn find_scene_by_uid(project_dir: &Path, uid: &str) -> Option<PathBuf> {
                     stack.push(path);
                 }
             } else if path.extension().is_some_and(|e| e == "tscn") {
-                let Ok(text) = std::fs::read_to_string(&path) else {
-                    continue;
-                };
-                if text.lines().next().is_some_and(|l| l.contains(&needle)) {
-                    return Some(path);
-                }
+                found.push(path);
             }
         }
     }
-    None
+    found.sort();
+    found
+}
+
+/// A file's path inside the project with `/` separators, as `res://`
+/// paths spell it: `<project_dir>/levels/one.tscn` -> `levels/one.tscn`.
+pub fn project_rel_path(project_dir: &Path, path: &Path) -> Option<String> {
+    let rel = path.strip_prefix(project_dir).ok()?;
+    let parts: Option<Vec<&str>> = rel.components().map(|c| c.as_os_str().to_str()).collect();
+    Some(parts?.join("/"))
+}
+
+/// Find the `.tscn` whose header declares `uid`, by scanning the project.
+pub fn find_scene_by_uid(project_dir: &Path, uid: &str) -> Option<PathBuf> {
+    let needle = format!("uid=\"{uid}\"");
+    scene_files(project_dir).into_iter().find(|path| {
+        std::fs::read_to_string(path)
+            .is_ok_and(|text| text.lines().next().is_some_and(|l| l.contains(&needle)))
+    })
 }
 
 /// The main scene file named by `run/main_scene`, if the project has one.
@@ -388,7 +427,7 @@ mod tests {
         assert_eq!(names, ["Main", "Player", "Group", "Coin", "Enemy"]);
         let coin = &scene.nodes[3];
         assert_eq!(coin.parent, Some(2));
-        assert_eq!(coin.global_position, (120.0, 40.0));
+        assert_eq!(coin.global_position(), (120.0, 40.0));
         assert!(coin.flip_v());
         assert!(coin.centered()); // default, not in the file
         assert!(scene.ext_resources[0].path.ends_with("sprites/player.png"));
@@ -400,6 +439,18 @@ mod tests {
         let config = ProjectConfig::load(&dir).unwrap();
         let path = main_scene_path(&dir, &config).unwrap().unwrap();
         assert!(path.ends_with("main.tscn"));
+    }
+
+    #[test]
+    fn lists_scene_files_with_res_paths() {
+        let dir = sprites_dir();
+        let files = scene_files(&dir);
+        assert_eq!(files.len(), 1);
+        assert_eq!(project_rel_path(&dir, &files[0]).unwrap(), "main.tscn");
+        assert_eq!(
+            project_rel_path(Path::new("/p"), Path::new("/p/a/b.tscn")).unwrap(),
+            "a/b.tscn"
+        );
     }
 
     #[test]
@@ -421,7 +472,36 @@ mod tests {
              [node name=\"S\" type=\"Sprite2D\" parent=\"T\"]\nposition = Vector2(5, 5)\n",
         )
         .unwrap();
-        assert_eq!(scene.nodes[2].global_position, (5.0, 5.0));
+        assert_eq!(scene.nodes[2].global_position(), (5.0, 5.0));
+    }
+
+    #[test]
+    fn plain_nodes_break_the_visibility_chain() {
+        let scene = parse(
+            "[gd_scene format=3]\n[node name=\"A\" type=\"Node2D\"]\nvisible = false\n\
+             [node name=\"T\" type=\"Node\" parent=\".\"]\n\
+             [node name=\"S\" type=\"Sprite2D\" parent=\"T\"]\n",
+        )
+        .unwrap();
+        assert!(scene.nodes[2].global_visible);
+    }
+
+    #[test]
+    fn children_follow_rotated_and_scaled_parents() {
+        let scene = parse(
+            "[gd_scene format=3]\n[node name=\"A\" type=\"Node2D\"]\n\
+             position = Vector2(64, 140)\nrotation = 1.5707964\nscale = Vector2(2, 2)\n\
+             [node name=\"B\" type=\"Sprite2D\" parent=\".\"]\nposition = Vector2(16, 0)\n",
+        )
+        .unwrap();
+        let (x, y) = scene.nodes[1].global_position();
+        assert!(
+            (x - 64.0).abs() < 1e-4 && (y - 172.0).abs() < 1e-4,
+            "({x}, {y})"
+        );
+        // The child inherits the parent's rotation and scale.
+        let gx = scene.nodes[1].global.x;
+        assert!(gx.0.abs() < 1e-4 && (gx.1 - 2.0).abs() < 1e-4, "{gx:?}");
     }
 
     #[test]

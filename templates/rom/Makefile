@@ -17,6 +17,6 @@ INCLUDEDIRS	:= source runtime/include
 GFXDIRS		:=
 BINDIRS		:=
 AUDIODIRS	:=
-NITROFSDIR	:=
+NITROFSDIR	:= nitrofs
 
 include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile

@@ -18,7 +18,8 @@ jobs:
       - run: cargo test
 
   rom:
-    # Builds the hello test project into a .nds with the official BlocksDS image.
+    # Builds the test projects into .nds files with the official BlocksDS
+    # image, pinned so a BlocksDS release can't change the ROMs unannounced.
     runs-on: ubuntu-latest
     needs: rust
     steps:
@@ -28,12 +29,13 @@ jobs:
         run: |
           cargo run --release -- build tests/projects/hello --out build/hello --emit-only
           cargo run --release -- build tests/projects/sprites --out build/sprites --emit-only
+          cargo run --release -- build tests/projects/transforms --out build/transforms --emit-only
       - name: Build ROMs with BlocksDS
         run: |
-          for p in hello sprites; do
+          for p in hello sprites transforms; do
             docker run --rm -v "$PWD:/work" -w /work/build/$p \
               --user "$(id -u):$(id -g)" \
-              skylyrac/blocksds:slim-latest make
+              skylyrac/blocksds:slim-v2.0.2 make
             ls -l build/$p/*.nds
           done
       - uses: actions/upload-artifact@v4

@@ -86,7 +86,7 @@ pub fn emit(
     let main_define = match main_scene {
         Some(rel) => format!(
             "/* The scene to load at start-up. */\n#define GD2NDS_MAIN_SCENE \"res://{}\"\n",
-            c_string_escape(rel)
+            c_path_escape(rel)
         ),
         None => "/* The project has no main scene. */\n".to_string(),
     };
@@ -187,6 +187,22 @@ pub fn c_string_escape(text: &str) -> String {
     out
 }
 
+/// Escape a file path for a C string literal byte for byte, so non-ASCII
+/// names reach `fopen` as the same UTF-8 bytes they have on disk.
+pub fn c_path_escape(text: &str) -> String {
+    let mut out = String::new();
+    for &b in text.as_bytes() {
+        match b {
+            b'"' => out.push_str("\\\""),
+            b'\\' => out.push_str("\\\\"),
+            // `?` is escaped too, so `??` can't form a trigraph.
+            b' '..=b'~' if b != b'?' => out.push(b as char),
+            _ => out.push_str(&format!("\\{b:03o}")),
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,6 +223,12 @@ mod tests {
     #[test]
     fn c_strings_are_escaped() {
         assert_eq!(c_string_escape(r#"a "b" \ é"#), r#"a \"b\" \\ ?"#);
+    }
+
+    #[test]
+    fn c_paths_keep_their_utf8_bytes() {
+        assert_eq!(c_path_escape("niveau_é.tscn"), "niveau_\\303\\251.tscn");
+        assert_eq!(c_path_escape(r#"a"b\c?"#), r#"a\"b\\c\077"#);
     }
 
     #[test]

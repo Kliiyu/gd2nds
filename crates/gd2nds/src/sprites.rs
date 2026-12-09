@@ -119,7 +119,8 @@ pub fn affine_matrix(global: &Transform2D, flip_h: bool, flip_v: bool) -> Option
 }
 
 /// Check what the DS cannot draw: more distinct affine matrices than it
-/// has (an error that names the sprites), and transformed images that
+/// has (an error that names the sprites; hidden sprites count, since a
+/// script may show them), and transformed images that
 /// spill out of their double-size box (a warning, since they still show).
 fn check_affine(scene: &Scene, plan: &SpritePlan) -> Result<(), SceneError> {
     let mut matrices: BTreeMap<[i32; 4], Vec<&str>> = BTreeMap::new();
@@ -128,9 +129,6 @@ fn check_affine(scene: &Scene, plan: &SpritePlan) -> Result<(), SceneError> {
         let Some(m) = affine_matrix(&node.global, sprite.flip_h, sprite.flip_v) else {
             continue;
         };
-        if !node.global_visible {
-            continue;
-        }
         matrices.entry(m).or_default().push(&sprite.name);
 
         // The box is twice the shape, centred on the shape's centre, and the
@@ -520,6 +518,13 @@ mod tests {
         let t = Transform2D::new(0.0, (2.0, 2.0), 0.0, (0.0, 0.0));
         assert_eq!(affine_matrix(&t, true, false), Some([-8192, 0, 0, 8192]));
         assert_eq!(affine_matrix(&Transform2D::IDENTITY, true, true), None);
+    }
+
+    #[test]
+    fn hidden_sprites_count_towards_affine_matrices() {
+        let text = rotated_sprites(33).replace("rotation = 3.3", "visible = false\nrotation = 3.3");
+        assert!(text.contains("visible = false"));
+        assert!(plan_text(&text).is_err());
     }
 
     #[test]

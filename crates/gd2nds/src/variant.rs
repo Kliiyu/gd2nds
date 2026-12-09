@@ -128,7 +128,51 @@ impl Parser <'_> {
     // Reaching the end of the text first is an error "unterminated string". Convert the bytes with String::from_utf8. 
     // Note that real newlines inside a string are allowed and kept.
     fn string(&mut self) -> Result<String, ValueError> {
+        // Step past the opening quote.
+        self.pos += 1;
+        let mut bytes = Vec::new();
+        loop {
+            let Some(c) = self.peek() else {
+                return Err(self.error("unterminated string"));
+            };
+            self.pos += 1;
+            match c {
+                b'"' => break,
+                b'\\' => {
+                    let Some(esc) = self.peek() else {
+                        return Err(self.error("unterminated string"));
+                    };
+                    self.pos += 1;
+                    match esc {
+                        b'n' => bytes.push(b'\n'),
+                        b't' => bytes.push(b'\t'),
+                        b'u' => {
+                            let ch = self.unicode_escape()?;
+                            let mut buf = [0u8; 4];
+                            bytes.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                        }
+                        other => bytes.push(other),
+                    }
+                }
+                _ => bytes.push(c),
+            }
+        }
+        String::from_utf8(bytes).map_err(|_| self.error("invalid UTF-8 in string"))
+    }
 
+    // The four hex digits after '\u'.
+    fn unicode_escape(&mut self) -> Result<char, ValueError> {
+        let hex = self
+            .src
+            .get(self.pos..self.pos + 4)
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .ok_or_else(|| self.error("\\u needs four hex digits"))?;
+        let ch = u32::from_str_radix(hex, 16)
+            .ok()
+            .and_then(std::char::from_u32)
+            .ok_or_else(|| self.error("bad \\u escape"))?;
+        self.pos += 4;
+        Ok(ch)
     }
 
     // The opening bracket is already consumed. 
@@ -137,7 +181,23 @@ impl Parser <'_> {
     // or call self.expect(close) and return. This accepts [], [1, 2] and a trailing comma [1, 2,]. 
     // You will reuse it for call arguments with close = b')'.
     fn list(&mut self, close: u8) -> Result<Vec<Value>, ValueError> {
-
+        let mut items = Vec::new();
+        loop {
+            self.skip_ws();
+            // Empty list, or the close right after a trailing comma.
+            if self.peek() == Some(close) {
+                self.pos += 1;
+                return Ok(items);
+            }
+            items.push(self.value()?);
+            self.skip_ws();
+            if self.peek() == Some(b',') {
+                self.pos += 1;
+            } else {
+                self.expect(close)?;
+                return Ok(items);
+            }
+        }
     }
 
     // The current byte is { (value() does not step past it for you, unlike arrays).
@@ -145,7 +205,27 @@ impl Parser <'_> {
     // but each entry is value() : value(); use self.expect(b':') between them. 
     // Return Value::Dictionary.
     fn dictionary(&mut self) -> Result<Value, ValueError> {
-
+        // Step past the opening {.
+        self.pos += 1;
+        let mut entries = Vec::new();
+        loop {
+            self.skip_ws();
+            if self.peek() = Some(b'}') {
+                self.pos += 1;
+                return Ok(Value::Dictionary(entries));
+            }
+            let key = self.value()?;
+            self.expect(b':')?;
+            let value = self.value()?;
+            entries.push((key, value));
+            self.skip_ws();
+            if self.peek() == Some(b',') {
+                self.pos += 1;
+            } else {
+                self.expect(b'}')?;
+                return Ok(Value::Dictionary(entries));
+            }
+        }
     }
 
     // Read a name of letters, digits and _. Then:
@@ -153,7 +233,49 @@ impl Parser <'_> {
     //      If the name is Array or Dictionary and the next byte is [, it is a typed collection such as Array[StringName]([&"a"]). Copy everything up to the matching ] into the name, so the name becomes Array[StringName].
     //      Then self.expect(b'('), self.list(b')') for the arguments, and return Value::Call.
     fn word(&mut self) -> Result<Value, ValueError> {
+        let start = self.pos;
+        while matches!(self.peek(), Some(c) if c.is_ascii_alphanumeric() || c == b'_') {
+            self.pos += 1;
+        }
+        // Only ASCII bytes accepted
+        let mut name = std::str::from_utf8(&self.src[start..self.pos])
+            .unwrap()
+            .to_string();
 
+        match name.as_str() {
+            "true" => return Ok(Value::Bool(true)),
+            "false" => return Ok(Value::Bool(false)),
+            "null" => return Ok(Value::Nil),
+            "inf" => return Ok(Value::Float(f64::INFINITY)),
+            "nan" => return Ok(Value::Float(f64::NAN)),
+            _ => {}
+        }
+
+        if (name == "Array" || name == "Dictionary") && self.peek() == Some(b'[') {
+            let type_start = self.pos;
+            let mut depth = 0;
+            loop {
+                let Some(c) = self.peek() else {
+                    return Err(self.error("unterminated type in brackets"));
+                };
+                self.pos += 1;
+                match c {
+                    b'[' => depth += 1,
+                    b']' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            name.push_str(std::str::from_utf8(&self.src[type_start..self.pos]).unwrap());
+        }
+
+        self.expect(b'(')?;
+        let args = self.list(b')')?;
+        Ok(Value::Call { name, args })
     }
 }
 

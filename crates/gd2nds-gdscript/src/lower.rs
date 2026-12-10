@@ -84,7 +84,8 @@ fn lower_class(
         for (path, ty) in fx.new_caches {
             if !node_cache.iter().any(|(p, _, _)| *p == path) {
                 fields.push(ir::Field {
-                    name: format!("_node_{}", c_safe(&path)),
+                    // The index keeps `$A/B` and `$A_B` apart.
+                    name: format!("_node{}_{}", node_cache.len(), c_safe(&path)),
                     ty: ty.clone(),
                     export: false,
                 });
@@ -112,6 +113,17 @@ fn lower_class(
     let mut ready = Fx::new(program, overridden, &[], false);
     let mut init_body = Vec::new();
     let mut ready_body = Vec::new();
+    // Cached nodes first, so an @onready value that calls a method which
+    // reads `$Path` finds the node.
+    for (path, field, _) in &node_cache {
+        ready_body.push(Stmt::Assign(
+            self_field(id, *field),
+            Expr::GetNode {
+                from: Box::new(Expr::SelfNode),
+                path: path.clone(),
+            },
+        ));
+    }
     for (i, m) in class.members.iter().enumerate() {
         let Some(value) = &m.value else { continue };
         if m.onready {
@@ -123,15 +135,6 @@ fn lower_class(
             let v = init.expr(value);
             init_body.push(Stmt::Assign(self_field(id, i), v));
         }
-    }
-    for (path, field, _) in &node_cache {
-        ready_body.push(Stmt::Assign(
-            self_field(id, *field),
-            Expr::GetNode {
-                from: Box::new(Expr::SelfNode),
-                path: path.clone(),
-            },
-        ));
     }
 
     ir::Class {
@@ -417,10 +420,19 @@ impl<'a> Fx<'a> {
                 step,
                 body,
             } => {
-                let start = self.expr(start);
+                // range(start, end, step) evaluates its arguments in order,
+                // so if end or step can have side effects, a start that they
+                // could change (anything but a constant or local) goes in a
+                // temporary first.
+                let mut start = self.expr(start);
                 let end = self.expr(end);
-                let end = self.once(end, Type::Int, out);
                 let step = self.expr(step);
+                if !start.is_simple() && !(end.is_simple() && step.is_simple()) {
+                    let t = self.temp(Type::Int);
+                    out.push(Stmt::Assign(LValue::Var(t), start));
+                    start = Expr::Var(t);
+                }
+                let end = self.once(end, Type::Int, out);
                 let step = self.once(step, Type::Int, out);
                 let body = self.block(body);
                 out.push(Stmt::For {
@@ -961,7 +973,7 @@ mod tests {
             "extends Node2D\nfunc f() -> void:\n\tvar a := $Arm.get_parent()\n\tvar b := $Arm.get_parent()\n",
         )]);
         let c = &p.classes[0];
-        assert_eq!(c.fields.last().unwrap().name, "_node_Arm");
+        assert_eq!(c.fields.last().unwrap().name, "_node0_Arm");
         assert_eq!(c.fields.len(), 1);
         let [Stmt::Assign(_, Expr::GetNode { path, .. })] = &c.ready_vars.body[..] else {
             panic!("{:#?}", c.ready_vars.body)
@@ -971,6 +983,57 @@ mod tests {
             panic!()
         };
         assert!(matches!(args[0], Expr::Field { field: 0, .. }));
+    }
+
+    #[test]
+    fn cached_nodes_are_ready_before_onready_values() {
+        let p = lower_src(&[(
+            "res://a.gd",
+            "extends Node2D\n@onready var p := arm_parent()\n\
+             func arm_parent() -> Node:\n\treturn $A/B.get_parent()\n\
+             func f() -> Node:\n\treturn $A_B.get_parent()\n",
+        )]);
+        let c = &p.classes[0];
+        // `$A/B` and `$A_B` get fields of their own.
+        let names: Vec<&str> = c.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["p", "_node0_A_B", "_node1_A_B"]);
+        // Both caches are filled before `p` calls the method that reads one.
+        let fields: Vec<usize> = c
+            .ready_vars
+            .body
+            .iter()
+            .map(|s| match s {
+                Stmt::Assign(LValue::Field { field, .. }, _) => *field,
+                other => panic!("{other:#?}"),
+            })
+            .collect();
+        assert_eq!(fields, [1, 2, 0]);
+    }
+
+    #[test]
+    fn range_arguments_run_in_order() {
+        let p = lower_src(&[(
+            "res://a.gd",
+            "extends Node2D\nvar n: int\nfunc g() -> int:\n\tn += 1\n\treturn n\n\
+             func f() -> void:\n\tfor i in range(n, g()):\n\t\tpass\n",
+        )]);
+        let b = body(&p, "f");
+        // start (n) is saved before end (g()) runs.
+        assert!(
+            matches!(&b[0], Stmt::Assign(LValue::Var(_), Expr::Field { .. })),
+            "{b:#?}"
+        );
+        assert!(matches!(
+            &b[1],
+            Stmt::Assign(LValue::Var(_), Expr::CallMethod { .. })
+        ));
+        assert!(matches!(
+            &b[2],
+            Stmt::For {
+                start: Expr::Var(_),
+                ..
+            }
+        ));
     }
 
     #[test]

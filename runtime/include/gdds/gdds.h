@@ -33,11 +33,11 @@ typedef struct {
 // Set up the main engine for 2D sprites and the sub screen as a text console.
 void gdds_init(void);
 
-// Wait for VBlank and refresh the input state. Call once per frame.
+// Read the keys. Call at the start of each frame.
 void gdds_frame_begin(void);
 
-// Copy shadow OAM and affine matrices to the hardware. Call after
-// gd_scene_update().
+// Wait for VBlank, then copy shadow OAM and affine matrices to the
+// hardware. Call after gd_scene_update(), at the end of each frame.
 void gdds_frame_end(void);
 
 // Load a scene by its Godot path, such as "res://levels/one.tscn", from

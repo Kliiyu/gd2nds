@@ -140,7 +140,14 @@ fn run_build(args: BuildArgs) -> ExitCode {
     let build_dir = args
         .out_dir
         .unwrap_or_else(|| args.project_dir.join(".gd2nds").join("build"));
-    let output = match emit::emit(&config, &scenes, main_scene.as_deref(), &build_dir) {
+    let scripts: Vec<(String, String)> = Vec::new();
+    let output = match emit::emit(
+        &config,
+        &scenes,
+        &scripts,
+        main_scene.as_deref(),
+        &build_dir,
+    ) {
         Ok(output) => output,
         Err(e) => {
             eprintln!("error: could not write {}: {e}", build_dir.display());
@@ -175,7 +182,8 @@ fn compile_scene(project_dir: &Path, path: &Path) -> Result<Compiled, String> {
     let plan = sprites::plan_sprites(&scene).map_err(|e| e.to_string())?;
     let vram = vram::plan(&plan.graphics, &plan.graphic_sources)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let data = scene_bin::encode_compressed(&scene, &plan, &vram)
+    let scripts = scene_bin::SceneScripts::default();
+    let data = scene_bin::encode_compressed(&scene, &plan, &vram, &scripts)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Compiled {
         scene,

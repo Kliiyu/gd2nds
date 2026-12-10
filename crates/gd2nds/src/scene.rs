@@ -191,7 +191,6 @@ impl Node {
 
     /// Whether the node can be found with `%Name` ("Access as Unique Name").
     // Used by the script compiler, which arrives in a later step.
-    #[allow(dead_code)]
     pub fn unique_name(&self) -> bool {
         self.bool_prop("unique_name_in_owner", false)
     }

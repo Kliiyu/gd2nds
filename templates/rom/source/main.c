@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 //
-// The game loop. gd2nds packs the project's scenes into NitroFS and names
-// the main scene in gd2nds_project.h.
+// The game loop. gd2nds packs the project's scenes into NitroFS, names
+// the main scene in gd2nds_project.h, and compiles the scripts into
+// scripts/. Each frame runs the scripts, then draws the scene.
 
 #include <stdio.h>
 
@@ -9,6 +10,7 @@
 #include <nds.h>
 
 #include "gdds/gdds.h"
+#include "gdds/script.h"
 #include "gd2nds_project.h"
 
 #ifdef GD2NDS_MAIN_SCENE
@@ -48,6 +50,7 @@ int main(int argc, char **argv)
     while (1)
     {
         gdds_frame_begin();
+        gd_scene_process();
         gd_scene_update();
         gdds_frame_end();
     }

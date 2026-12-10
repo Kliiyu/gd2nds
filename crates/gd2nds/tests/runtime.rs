@@ -9,10 +9,11 @@ fn runtime() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../runtime")
 }
 
-fn run_c_test(name: &str, sources: &[&str]) {
+/// The program's output, or None if there is no C compiler.
+fn run_c_test(name: &str, sources: &[&str]) -> Option<String> {
     if Command::new("cc").arg("--version").output().is_err() {
         eprintln!("no C compiler; skipping");
-        return;
+        return None;
     }
     let exe = std::env::temp_dir().join(format!("gd2nds-{name}-{}", std::process::id()));
     let mut cc = Command::new("cc");
@@ -36,14 +37,34 @@ fn run_c_test(name: &str, sources: &[&str]) {
     );
     let ran = Command::new(&exe).output().unwrap();
     let _ = std::fs::remove_file(&exe);
-    assert!(
-        ran.status.success(),
-        "{}",
-        String::from_utf8_lossy(&ran.stdout)
-    );
+    let stdout = String::from_utf8_lossy(&ran.stdout).into_owned();
+    assert!(ran.status.success(), "{stdout}");
+    Some(stdout)
 }
 
 #[test]
 fn fixed_point_math() {
     run_c_test("math", &["src/math.c", "tests/math_test.c"]);
+}
+
+#[test]
+fn script_instances_and_print() {
+    let Some(out) = run_c_test(
+        "script",
+        &["src/math.c", "src/script.c", "tests/script_test.c"],
+    ) else {
+        return;
+    };
+    assert!(
+        out.contains("error: node not found: \"A/Nope\" (from \"Main\")\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("floats 2.0 0.0999 -93.25 0.0002 0.9998\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("(64.0, -96.5) -42 true A:<Sprite2D#1>\n"),
+        "{out}"
+    );
 }

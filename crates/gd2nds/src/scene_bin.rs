@@ -8,7 +8,7 @@
 //! starts on a 4-byte boundary.
 //!
 //! ```text
-//! header   52 bytes   magic "GDSC", version, counts, VRAM step, offsets
+//! header   56 bytes   magic "GDSC", version, counts, VRAM step, offsets
 //! nodes    32 bytes each
 //! sprites  12 bytes each
 //! frames    8 bytes each
@@ -16,6 +16,7 @@
 //! palette   2 bytes each
 //! names     NUL-terminated node names
 //! pixels    each graphic's tiles, at the offset its record gives
+//! exports  16 bytes each: values the scene gives scripts' exported variables
 //! ```
 
 use crate::lz77;
@@ -25,16 +26,17 @@ use crate::transform::to_fx;
 use crate::vram::VramPlan;
 
 pub const MAGIC: &[u8; 4] = b"GDSC";
-pub const VERSION: u16 = 1;
+pub const VERSION: u16 = 2;
 
 /// Must match GD_MAX_NODES in the runtime.
 pub const MAX_NODES: usize = 1024;
 
-pub const HEADER_SIZE: usize = 52;
+pub const HEADER_SIZE: usize = 56;
 pub const NODE_SIZE: usize = 32;
 pub const SPRITE_SIZE: usize = 12;
 pub const FRAME_SIZE: usize = 8;
 pub const GRAPHIC_SIZE: usize = 12;
+pub const EXPORT_SIZE: usize = 16;
 
 /// Node types the runtime knows. Anything else is a plain node: it is
 /// kept in the tree, but has no transform and draws nothing.
@@ -45,6 +47,7 @@ pub const TYPE_ANIMATED_SPRITE2D: u8 = 3;
 
 pub const NODE_VISIBLE: u8 = 1;
 pub const NODE_CANVAS_ITEM: u8 = 2;
+pub const NODE_UNIQUE: u8 = 4;
 
 pub const SPRITE_FLIP_H: u8 = 1;
 pub const SPRITE_FLIP_V: u8 = 2;
@@ -53,6 +56,41 @@ pub const SPRITE_LOOPING: u8 = 8;
 
 /// Root nodes have this as their parent.
 pub const NO_PARENT: u16 = 0xFFFF;
+
+/// Nodes without a script have this as their script.
+pub const NO_SCRIPT: u16 = 0xFFFF;
+
+/// GD_VALUE_* in runtime/include/gdds/script.h.
+pub const VALUE_BOOL: u8 = 0;
+pub const VALUE_INT: u8 = 1;
+pub const VALUE_FLOAT: u8 = 2;
+pub const VALUE_VECTOR2: u8 = 3;
+
+/// What the scene file says about scripts: which compiled script class each
+/// node has, and the values the scene gives their exported variables.
+#[derive(Debug, Default)]
+pub struct SceneScripts {
+    /// The index of each node's class in the runtime's `gd_script_classes`,
+    /// by node; shorter than the node list (or empty) for none.
+    pub classes: Vec<Option<u16>>,
+    pub exports: Vec<ExportValue>,
+}
+
+#[derive(Debug)]
+pub struct ExportValue {
+    pub node: usize,
+    pub name: String,
+    pub value: Value,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[allow(dead_code)] // The script compiler fills these in, in a later step.
+pub enum Value {
+    Bool(bool),
+    Int(i32),
+    Float(f64),
+    Vector2(f64, f64),
+}
 
 fn node_type(type_name: &str) -> u8 {
     match type_name {
@@ -99,7 +137,12 @@ fn to_u16(n: usize, what: &str) -> Result<u16, String> {
 }
 
 /// Lay the scene out as the runtime reads it, before compression.
-pub fn encode(scene: &Scene, plan: &SpritePlan, vram: &VramPlan) -> Result<Vec<u8>, String> {
+pub fn encode(
+    scene: &Scene,
+    plan: &SpritePlan,
+    vram: &VramPlan,
+    scripts: &SceneScripts,
+) -> Result<Vec<u8>, String> {
     if scene.nodes.len() > MAX_NODES {
         return Err(format!(
             "the scene has {} nodes; the DS runtime holds at most {MAX_NODES}",
@@ -119,10 +162,10 @@ pub fn encode(scene: &Scene, plan: &SpritePlan, vram: &VramPlan) -> Result<Vec<u
     w.u16(to_u16(colors.len(), "colours")?);
     w.u8(vram.step_shift());
     w.u8(vram.banks() as u8);
-    w.u16(0);
+    w.u16(to_u16(scripts.exports.len(), "exported values")?);
     // Section offsets, filled in as the sections are written.
     let offsets_at = w.0.len();
-    for _ in 0..8 {
+    for _ in 0..9 {
         w.u32(0);
     }
     debug_assert_eq!(w.0.len(), HEADER_SIZE);
@@ -135,9 +178,15 @@ pub fn encode(scene: &Scene, plan: &SpritePlan, vram: &VramPlan) -> Result<Vec<u
         names.extend_from_slice(node.name.as_bytes());
         names.push(0);
     }
+    let mut export_names = Vec::new();
+    for e in &scripts.exports {
+        export_names.push(to_u16(names.len(), "bytes of node names")?);
+        names.extend_from_slice(e.name.as_bytes());
+        names.push(0);
+    }
 
     let nodes_off = w.pos();
-    for (node, &name) in scene.nodes.iter().zip(&name_offsets) {
+    for (i, (node, &name)) in scene.nodes.iter().zip(&name_offsets).enumerate() {
         let t = &node.local;
         let [a, b, c, d] = t.linear_fx();
         for v in [a, b, c, d, to_fx(t.origin.0), to_fx(t.origin.1)] {
@@ -152,9 +201,19 @@ pub fn encode(scene: &Scene, plan: &SpritePlan, vram: &VramPlan) -> Result<Vec<u
         if node.is_canvas_item() {
             flags |= NODE_CANVAS_ITEM;
         }
+        if node.unique_name() {
+            flags |= NODE_UNIQUE;
+        }
         w.u8(flags);
         w.u16(name);
-        w.u16(0);
+        w.u16(
+            scripts
+                .classes
+                .get(i)
+                .copied()
+                .flatten()
+                .unwrap_or(NO_SCRIPT),
+        );
     }
 
     let sprites_off = w.pos();
@@ -216,7 +275,29 @@ pub fn encode(scene: &Scene, plan: &SpritePlan, vram: &VramPlan) -> Result<Vec<u
     for g in &plan.graphics {
         w.0.extend_from_slice(&g.pixels);
     }
+    w.align4();
+
+    let exports_off = w.pos();
+    for (e, &name) in scripts.exports.iter().zip(&export_names) {
+        w.u16(e.node as u16);
+        w.u16(name);
+        let (kind, x, y) = match e.value {
+            Value::Bool(b) => (VALUE_BOOL, b as i32, 0),
+            Value::Int(i) => (VALUE_INT, i, 0),
+            Value::Float(f) => (VALUE_FLOAT, to_fx(f), 0),
+            Value::Vector2(x, y) => (VALUE_VECTOR2, to_fx(x), to_fx(y)),
+        };
+        w.u8(kind);
+        w.u8(0);
+        w.u16(0);
+        w.i32(x);
+        w.i32(y);
+    }
     let total = w.pos();
+    debug_assert_eq!(
+        (total - exports_off) as usize,
+        scripts.exports.len() * EXPORT_SIZE
+    );
 
     let section = |from: u32, to: u32| (to - from) as usize;
     debug_assert_eq!(
@@ -241,6 +322,7 @@ pub fn encode(scene: &Scene, plan: &SpritePlan, vram: &VramPlan) -> Result<Vec<u
         palette_off,
         names_off,
         pixels_off,
+        exports_off,
         total,
     ]
     .into_iter()
@@ -256,8 +338,9 @@ pub fn encode_compressed(
     scene: &Scene,
     plan: &SpritePlan,
     vram: &VramPlan,
+    scripts: &SceneScripts,
 ) -> Result<Vec<u8>, String> {
-    Ok(lz77::compress(&encode(scene, plan, vram)?))
+    Ok(lz77::compress(&encode(scene, plan, vram, scripts)?))
 }
 
 /// The header of a decoded scene file, for `dump-scene` and tests.
@@ -271,6 +354,7 @@ pub struct Header {
     pub colors: u16,
     pub step_shift: u8,
     pub banks: u8,
+    pub exports: u16,
     pub total_size: u32,
 }
 
@@ -290,7 +374,8 @@ pub fn read_header(file: &[u8]) -> Result<Header, String> {
         colors: u16_at(14),
         step_shift: data[16],
         banks: data[17],
-        total_size: u32::from_le_bytes(data[48..52].try_into().unwrap()),
+        exports: u16_at(18),
+        total_size: u32::from_le_bytes(data[52..56].try_into().unwrap()),
     };
     if header.total_size as usize != data.len() {
         return Err(format!(
@@ -314,7 +399,7 @@ mod tests {
         let scene = Scene::load(&dir, &dir.join("main.tscn")).unwrap();
         let plan = sprites::plan_sprites(&scene).unwrap();
         let vram = vram::plan(&plan.graphics, &plan.graphic_sources).unwrap();
-        let raw = encode(&scene, &plan, &vram).unwrap();
+        let raw = encode(&scene, &plan, &vram, &SceneScripts::default()).unwrap();
 
         let header = read_header(&lz77::compress(&raw)).unwrap();
         assert_eq!(
@@ -328,6 +413,7 @@ mod tests {
                 colors: plan.palette.colors().len() as u16,
                 step_shift: 5,
                 banks: 1,
+                exports: 0,
                 total_size: raw.len() as u32,
             }
         );
@@ -340,11 +426,57 @@ mod tests {
         assert_eq!(u16::from_le_bytes([node[24], node[25]]), 2);
         assert_eq!(node[26], TYPE_SPRITE2D);
         assert_eq!(node[27], NODE_VISIBLE | NODE_CANVAS_ITEM);
+        assert_eq!(u16::from_le_bytes([node[30], node[31]]), NO_SCRIPT);
 
         let sprites_off = u32::from_le_bytes(raw[24..28].try_into().unwrap()) as usize;
         let coin = &raw[sprites_off + SPRITE_SIZE..][..SPRITE_SIZE];
         assert_eq!(coin[0], 3);
         assert_eq!(coin[8], SPRITE_FLIP_V);
+    }
+
+    #[test]
+    fn encodes_scripts_and_exports() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/sprites");
+        let scene = Scene::load(&dir, &dir.join("main.tscn")).unwrap();
+        let plan = sprites::plan_sprites(&scene).unwrap();
+        let vram = vram::plan(&plan.graphics, &plan.graphic_sources).unwrap();
+        let scripts = SceneScripts {
+            classes: vec![None, Some(1)],
+            exports: vec![
+                ExportValue {
+                    node: 1,
+                    name: "speed".into(),
+                    value: Value::Float(70.0),
+                },
+                ExportValue {
+                    node: 1,
+                    name: "home".into(),
+                    value: Value::Vector2(1.5, -2.0),
+                },
+            ],
+        };
+        let raw = encode(&scene, &plan, &vram, &scripts).unwrap();
+        assert_eq!(read_header(&lz77::compress(&raw)).unwrap().exports, 2);
+
+        let script_of = |n: usize| {
+            let at = HEADER_SIZE + n * NODE_SIZE + 30;
+            u16::from_le_bytes([raw[at], raw[at + 1]])
+        };
+        assert_eq!(
+            [script_of(0), script_of(1), script_of(2)],
+            [NO_SCRIPT, 1, NO_SCRIPT]
+        );
+
+        let u32_at = |i: usize| u32::from_le_bytes(raw[i..i + 4].try_into().unwrap()) as usize;
+        let (names_off, exports_off) = (u32_at(40), u32_at(48));
+        assert_eq!(exports_off % 4, 0);
+        assert_eq!(exports_off + 2 * EXPORT_SIZE, raw.len());
+        let home = &raw[exports_off + EXPORT_SIZE..][..EXPORT_SIZE];
+        let name_at = names_off + u16::from_le_bytes([home[2], home[3]]) as usize;
+        assert_eq!(&raw[name_at..name_at + 5], b"home\0");
+        assert_eq!(home[4], VALUE_VECTOR2);
+        let i32_at = |i: usize| i32::from_le_bytes(home[i..i + 4].try_into().unwrap());
+        assert_eq!([i32_at(8), i32_at(12)], [6144, -8192]);
     }
 
     #[test]

@@ -11,9 +11,10 @@
 #include <stdint.h>
 
 #define GD_SCENE_MAGIC   "GDSC"
-#define GD_SCENE_VERSION 1
+#define GD_SCENE_VERSION 2
 
 #define GD_NO_PARENT 0xFFFF
+#define GD_NO_SCRIPT 0xFFFF
 
 // gd_node_desc.type
 #define GD_TYPE_NODE               0 // anything gd2nds has no runtime type for yet
@@ -24,6 +25,7 @@
 // gd_node_desc.flags
 #define GD_NODE_VISIBLE     (1 << 0) // the node's own `visible`
 #define GD_NODE_CANVAS_ITEM (1 << 1) // has a 2D transform and visibility
+#define GD_NODE_UNIQUE      (1 << 2) // can be found as %Name
 
 // gd_sprite_desc.flags
 #define GD_SPRITE_FLIP_H  (1 << 0)
@@ -41,7 +43,7 @@ typedef struct {
     uint16_t palette_count;
     uint8_t vram_step_shift;    // log2 of the sprite tile step: 5 to 8
     uint8_t vram_banks;         // 1: bank A, 2: banks A and B
-    uint16_t reserved;
+    uint16_t export_count;
     // Byte offsets from the start of the file.
     uint32_t nodes_off;
     uint32_t sprites_off;
@@ -50,6 +52,7 @@ typedef struct {
     uint32_t palette_off;
     uint32_t names_off;
     uint32_t pixels_off;
+    uint32_t exports_off;
     uint32_t total_size;
 } gd_scene_header;
 
@@ -62,7 +65,7 @@ typedef struct {
     uint8_t type;               // GD_TYPE_*
     uint8_t flags;              // GD_NODE_*
     uint16_t name;              // offset into the names section
-    uint16_t reserved;
+    uint16_t script;            // index into gd_script_classes, or GD_NO_SCRIPT
 } gd_node_desc;
 
 typedef struct {
@@ -88,10 +91,23 @@ typedef struct {
     uint8_t width, height;      // the image inside it, from the top-left
 } gd_graphic;
 
-_Static_assert(sizeof(gd_scene_header) == 52, "scene header layout");
+// A value the scene gives a script's exported variable. It is applied
+// after the script's own initial values, as in Godot.
+typedef struct {
+    uint16_t node;
+    uint16_t name;              // the variable, as an offset into the names section
+    uint8_t type;               // GD_VALUE_* from gdds/script.h
+    uint8_t reserved;
+    uint16_t reserved2;
+    int32_t x;                  // bool, int or float; a Vector2's x
+    int32_t y;                  // a Vector2's y
+} gd_export_value;
+
+_Static_assert(sizeof(gd_scene_header) == 56, "scene header layout");
 _Static_assert(sizeof(gd_node_desc) == 32, "node layout");
 _Static_assert(sizeof(gd_sprite_desc) == 12, "sprite layout");
 _Static_assert(sizeof(gd_frame) == 8, "frame layout");
 _Static_assert(sizeof(gd_graphic) == 12, "graphic layout");
+_Static_assert(sizeof(gd_export_value) == 16, "export value layout");
 
 #endif // GDDS_SCENE_FORMAT_H

@@ -821,8 +821,9 @@ mod tests {
         &out.files.iter().find(|(p, _)| p == name).unwrap().1
     }
 
-    /// Compile the generated files with the host's C compiler against a
-    /// stand-in for the runtime headers. Skipped if there is no `cc`.
+    /// Compile the generated files with the host's C compiler against the
+    /// runtime's headers, with a stand-in for the generated input header.
+    /// Skipped if there is no `cc`.
     fn compiles(out: &CSources) {
         if Command::new("cc").arg("--version").output().is_err() {
             eprintln!("no C compiler; skipping");
@@ -839,12 +840,16 @@ mod tests {
             std::fs::create_dir_all(p.parent().unwrap()).unwrap();
             std::fs::write(p, contents).unwrap();
         }
-        let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/c_stub");
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let stub = manifest.join("tests/c_stub");
+        let runtime = manifest.join("../../runtime/include");
         for (path, _) in out.files.iter().filter(|(p, _)| p.ends_with(".c")) {
             let result = Command::new("cc")
                 .args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-fsyntax-only"])
                 .arg("-I")
                 .arg(&stub)
+                .arg("-I")
+                .arg(&runtime)
                 .arg(dir.join(path))
                 .output()
                 .unwrap();

@@ -21,23 +21,13 @@ gd2nds is in early development and cannot compile real games yet.
 | Milestone | What it delivers | State |
 | --- | --- | --- |
 | 1. Hello ROM | CLI reads `project.godot`, builds a ROM with a test sprite | Done, runs in melonDS |
-| 2. Scenes and assets | `.tscn` parsing, sprites and `SpriteFrames` shown at editor positions, with rotation, scale and skew; scenes packed into NitroFS | Done, runs in melonDS |
-| 3. GDScript core | Typed GDScript compiled to C: `_ready`, `_process`, `Input`, `position` | Core done, runs in DeSmuME; signals, timers and scene changes next |
+| 2. Scenes and assets | `.tscn` parsing, sprites and `SpriteFrames` shown at editor positions | Planned |
+| 3. GDScript core | Typed GDScript compiled to C: `_ready`, `_process`, `Input`, `position` | Planned |
 | 4. Tilemaps and camera | `TileMapLayer` backgrounds, `Camera2D` scrolling, z-order | Planned |
 | 5. Hardening | Error messages with file and line, emulator tests, VRAM report | Planned |
 
-Today the ROM shows the project's main scene on the top screen: its
-`Sprite2D` and `AnimatedSprite2D` nodes where the Godot editor places them,
-rotated, scaled, skewed and flipped, with animations playing. Every `.tscn`
-is packed into the ROM, so later milestones can change scenes from scripts.
-
-Typed GDScript attached to those nodes is compiled to C and runs every
-frame: `_ready`, `_process` and `_physics_process`, exported and `@onready`
-variables, `$Path` lookups, `Input` actions mapped to DS buttons, `Vector2`
-maths on fixed point, `print()` to the bottom screen, and inheritance
-between scripts. Untyped code, signals, `Timer`, `preload` and scene changes
-are not supported yet; see [docs/decisions.md](docs/decisions.md) for the
-choices behind int sizes, untyped code and input mapping.
+Today the ROM shows a sprite you can move with the D-pad on the top screen and
+the project name on the bottom screen. Scenes and scripts are not compiled yet.
 
 ## Requirements
 
@@ -60,7 +50,6 @@ cargo build --release
 
 ```text
 gd2nds build <project_dir> [--out <dir>] [--emit-only]
-gd2nds dump-scene <project_dir>
 
   --out <dir>    Build directory (default: <project_dir>/.gd2nds/build)
   --emit-only    Write the generated sources and stop before running make
@@ -80,33 +69,19 @@ gd2nds build path/to/godot_project
 
 ```sh
 gd2nds build tests/projects/hello --out build/hello --emit-only
-docker run --rm -v "$PWD:/work" -w /work/build/hello skylyrac/blocksds:slim-v2.0.2 make
+docker run --rm -v "$PWD:/work" -w /work/build/hello skylyrac/blocksds:slim-latest make
 # -> build/hello/hello_ds.nds
 ```
 
-Every pull request also builds the ROMs for `tests/projects/` in CI with
-BlocksDS 2.0.2 and uploads them as the `test-roms` artifact.
-
-### How a build is laid out
-
-`gd2nds build` writes a BlocksDS project: the runtime sources, a `main.c`
-that loads the main scene, and one file per scene under `nitrofs/scenes/`
-(`res://levels/one.tscn` becomes `scenes/levels/one.scn`). A scene file holds
-the node tree with fixed-point transforms, the sprites, their animation
-frames, palette and graphics, compressed with the DS BIOS LZ77 format.
-Sprite VRAM is planned at build time: gd2nds picks the sprite mapping that
-fits, maps VRAM bank B after bank A when a scene needs more than 128 KB, and
-fails with the names of the textures that do not fit in 256 KB.
+Every pull request also builds the `tests/projects/hello` ROM in CI and
+uploads it as the `hello-ds-rom` artifact.
 
 ## DS limits to keep in mind
 
 The DS has a 67 MHz ARM9 with no FPU, 4 MB of RAM, 656 KB of VRAM and 128
 sprites per screen. gd2nds will check these limits at build time and fail
 with the assets responsible, rather than producing a ROM that misbehaves.
-Two that apply today: a scene can use 256 KB of sprite graphics, and its
-rotated, scaled or skewed sprites can use 32 different transforms (sprites
-with the same rotation, scale, skew and flips share one). See the
-documentation for details.
+See the documentation for details.
 
 ## Repository layout
 
@@ -114,7 +89,7 @@ documentation for details.
 | --- | --- |
 | `crates/gd2nds` | The CLI and compiler (Rust) |
 | `runtime/` | `libgdds`, the C runtime linked into every ROM |
-| `templates/rom/` | BlocksDS Makefile and the `main.c` that loads the main scene |
+| `templates/rom/` | BlocksDS Makefile and the milestone 1 `main.c` |
 | `tests/projects/` | Godot test projects |
 | `.github/workflows/` | CI: `cargo fmt`, `clippy`, tests and a ROM build |
 

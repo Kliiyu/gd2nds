@@ -274,6 +274,16 @@ pub struct Token {
     pub pos: Pos,
 }
 
+fn is_ident_start(c: char) -> bool {
+    c.is_alphabetic() || c == '_' || (!c.is_ascii() && !c.is_whitespace())
+}
+
+/// Letters, digits, `_`, and other non-ASCII characters such as combining
+/// marks, which Godot allows in identifiers.
+fn is_ident_char(c: char) -> bool {
+    c.is_alphanumeric() || c == '_' || (!c.is_ascii() && !c.is_whitespace())
+}
+
 /// Lex a whole file. The result always ends with `Newline` (if the file
 /// had any tokens), the `Dedent`s that close open blocks, and `Eof`.
 pub fn lex(source: &str) -> Result<Vec<Token>, Diagnostic> {
@@ -292,6 +302,9 @@ struct Lexer {
     indent_char: Option<char>,
     /// Open brackets. Inside them, newlines and indentation don't count.
     brackets: Vec<char>,
+    /// A backslash ended a line and no token has followed yet, so
+    /// comment-only lines don't end the statement either.
+    continuing: bool,
 }
 
 impl Lexer {
@@ -305,6 +318,7 @@ impl Lexer {
             indents: vec![0],
             indent_char: None,
             brackets: Vec::new(),
+            continuing: false,
         }
     }
 
@@ -333,6 +347,7 @@ impl Lexer {
     }
 
     fn push(&mut self, tok: Tok, pos: Pos) {
+        self.continuing = false;
         self.tokens.push(Token { tok, pos });
     }
 
@@ -357,7 +372,7 @@ impl Lexer {
                 '\n' => {
                     let pos = self.pos();
                     self.bump();
-                    if self.brackets.is_empty() {
+                    if self.brackets.is_empty() && !self.continuing {
                         self.end_line(pos);
                         at_line_start = true;
                     }
@@ -370,6 +385,7 @@ impl Lexer {
                     || (self.peek_at(1) == Some('\r') && self.peek_at(2) == Some('\n')) =>
                 {
                     // Line continuation: skip the backslash and the newline.
+                    self.continuing = true;
                     self.bump();
                     if self.peek() == Some('\r') {
                         self.bump();
@@ -417,15 +433,11 @@ impl Lexer {
         let start = self.pos();
         let mut width = 0;
         let mut first: Option<char> = None;
+        let mut mixed: Option<Pos> = None;
         while let Some(c @ (' ' | '\t')) = self.peek() {
             match first {
                 None => first = Some(c),
-                Some(f) if f != c => {
-                    return self.error(
-                        self.pos(),
-                        "mixed tabs and spaces in indentation; use one or the other",
-                    )
-                }
+                Some(f) if f != c && mixed.is_none() => mixed = Some(self.pos()),
                 _ => {}
             }
             width += 1;
@@ -447,6 +459,13 @@ impl Lexer {
                 return Ok(false);
             }
             _ => {}
+        }
+        // Blank lines may mix tabs and spaces; lines with code may not.
+        if let Some(pos) = mixed {
+            return self.error(
+                pos,
+                "mixed tabs and spaces in indentation; use one or the other",
+            );
         }
 
         if let Some(c) = first {
@@ -495,7 +514,7 @@ impl Lexer {
         let pos = self.pos();
         let c = self.peek().unwrap();
 
-        if c.is_alphabetic() || c == '_' {
+        if is_ident_start(c) {
             // r"raw string"
             if c == 'r' && matches!(self.peek_at(1), Some('"' | '\'')) {
                 self.bump();
@@ -548,6 +567,7 @@ impl Lexer {
             }
             '$' => {
                 self.bump();
+                // `$` takes the whole path, `%Unique` segments included.
                 let path = self.node_path(pos, '$')?;
                 self.push(Tok::GetNode(path), pos);
                 return Ok(());
@@ -618,7 +638,7 @@ impl Lexer {
     fn word(&mut self) -> String {
         let mut s = String::new();
         while let Some(c) = self.peek() {
-            if c.is_alphanumeric() || c == '_' {
+            if is_ident_char(c) {
                 s.push(c);
                 self.bump();
             } else {
@@ -628,46 +648,39 @@ impl Lexer {
         s
     }
 
-    /// The path after `$` or `%`: a quoted string, or names separated by
-    /// `/`, where `..` and `%Unique` segments are allowed too.
+    /// The path after `$` or `%`: segments separated by `/`, where each
+    /// segment is a name, `..` or a quoted string, optionally marked
+    /// scene-unique with `%`: `$Body/Arm`, `$"Odd name"`, `%Hey/%Howdy`.
     fn node_path(&mut self, pos: Pos, sigil: char) -> Result<String, Diagnostic> {
-        if matches!(self.peek(), Some('"' | '\'')) {
-            return self.string(false);
-        }
         let mut path = String::new();
         loop {
+            if self.peek() == Some('%') {
+                path.push('%');
+                self.bump();
+            }
             match self.peek() {
-                Some(c) if c.is_alphanumeric() || c == '_' => {
-                    path.push(c);
-                    self.bump();
+                Some('"' | '\'') => {
+                    let segment = self.string(false)?;
+                    path.push_str(&segment);
                 }
-                Some('.')
-                    if self.peek_at(1) == Some('.') && (path.is_empty() || path.ends_with('/')) =>
-                {
+                Some('.') if self.peek_at(1) == Some('.') => {
                     path.push_str("..");
                     self.bump();
                     self.bump();
                 }
-                Some('%') if path.is_empty() || path.ends_with('/') => {
-                    path.push('%');
-                    self.bump();
-                }
-                Some('/')
-                    if !path.is_empty()
-                        && self.peek_at(1).is_some_and(|c| {
-                            c.is_alphanumeric() || c == '_' || c == '.' || c == '%'
-                        }) =>
-                {
-                    path.push('/');
-                    self.bump();
-                }
-                _ => break,
+                Some(c) if is_ident_start(c) => path.push_str(&self.word()),
+                _ => return self.error(pos, format!("expected a node path after '{sigil}'")),
+            }
+            let next_starts_segment = self
+                .peek_at(1)
+                .is_some_and(|c| is_ident_char(c) || matches!(c, '.' | '%' | '"' | '\''));
+            if self.peek() == Some('/') && next_starts_segment {
+                path.push('/');
+                self.bump();
+            } else {
+                return Ok(path);
             }
         }
-        if path.is_empty() {
-            return self.error(pos, format!("expected a node path after '{sigil}'"));
-        }
-        Ok(path)
     }
 
     fn number(&mut self) -> Result<Tok, Diagnostic> {
@@ -703,9 +716,12 @@ impl Lexer {
 
         let mut text = String::new();
         let mut is_float = false;
-        let digits = |lexer: &mut Self, text: &mut String| {
+        let digits = |lexer: &mut Self, text: &mut String| -> Result<(), Diagnostic> {
             while let Some(c) = lexer.peek() {
                 if c == '_' {
+                    if lexer.peek_at(1) == Some('_') {
+                        return lexer.error(lexer.pos(), "a number can't have two '_' in a row");
+                    }
                     lexer.bump();
                 } else if c.is_ascii_digit() {
                     text.push(c);
@@ -714,8 +730,9 @@ impl Lexer {
                     break;
                 }
             }
+            Ok(())
         };
-        digits(self, &mut text);
+        digits(self, &mut text)?;
         // A '.' makes a float, unless it's `..` or a method call on an int
         // such as `1.foo()`.
         if self.peek() == Some('.')
@@ -727,7 +744,7 @@ impl Lexer {
             is_float = true;
             text.push('.');
             self.bump();
-            digits(self, &mut text);
+            digits(self, &mut text)?;
         }
         if matches!(self.peek(), Some('e' | 'E')) {
             let sign = matches!(self.peek_at(1), Some('+' | '-'));
@@ -739,7 +756,7 @@ impl Lexer {
                 if sign {
                     text.push(self.bump().unwrap());
                 }
-                digits(self, &mut text);
+                digits(self, &mut text)?;
             }
         }
         if is_float {
@@ -750,8 +767,10 @@ impl Lexer {
                 .map(Tok::Float)
                 .or_else(|_| self.error(pos, "this number can't be read"))
         } else {
-            text.parse::<i64>()
-                .map(Tok::Int)
+            // Up to 2^64 - 1 is read, so `-9223372036854775808` works; the
+            // type checker reports anything that doesn't fit in an int.
+            text.parse::<u64>()
+                .map(|n| Tok::Int(n as i64))
                 .or_else(|_| self.error(pos, "this number is too large"))
         }
     }
@@ -783,7 +802,7 @@ impl Lexer {
                     return Ok(s);
                 }
             }
-            if c == '\n' && !triple {
+            if c == '\n' && !triple && !raw {
                 return self.error(pos, "this string is never closed on its line");
             }
             if c == '\\' {
@@ -1058,5 +1077,26 @@ mod tests {
             assert!(indents > 0);
             assert_eq!(indents, dedents);
         }
+    }
+
+    #[test]
+    fn cases_from_godots_test_suite() {
+        // Comment lines inside a backslash continuation.
+        let t = toks("if a \\\n\t\t# note\n\t\tand b:\n\tpass\n");
+        assert_eq!(
+            t[..5],
+            [Tok::If, ident("a"), Tok::And, ident("b"), Tok::Colon]
+        );
+        // Blank lines may mix tabs and spaces.
+        assert!(lex("func f():\n \t\n\tpass\n").is_ok());
+        // Combining marks in names.
+        assert_eq!(toks("var क्ष := 1")[1], ident("क्ष"));
+        // Paths with unique segments and quoted parts.
+        assert_eq!(
+            toks("f($%\"Hey\"/\"%Howdy\")")[2],
+            Tok::GetNode("%Hey/%Howdy".into())
+        );
+        // The most negative 64-bit int, written out.
+        assert_eq!(toks("9223372036854775808")[0], Tok::Int(i64::MIN));
     }
 }

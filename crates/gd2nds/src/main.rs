@@ -1,22 +1,38 @@
+//! main.rs
 //! gd2nds: compile a Godot 4 project into a Nintendo DS ROM.
 //!
-//! Milestone 1 ("Hello ROM") proves the toolchain end to end: it reads
-//! `project.godot`, writes a BlocksDS build directory with the C runtime and a
-//! test `main.c`, and runs `make` to produce a `.nds` file.
+//! Milestone 2 reads `project.godot` and every scene, converts their
+//! sprites to DS graphics, plans sprite VRAM, packs each scene into an
+//! LZ77-compressed file for NitroFS, writes a BlocksDS build directory with
+//! the C runtime, and runs `make` to produce a `.nds` file.
 
 mod emit;
+mod gfx;
+mod lz77;
 mod project;
+mod resource;
+mod scene;
+mod scene_bin;
+mod sprites;
+mod transform;
+mod variant;
+mod vram;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
+use emit::PackedScene;
 use project::{ProjectConfig, TARGET_GODOT_VERSION};
+use scene::Scene;
+use sprites::SpritePlan;
+use vram::VramPlan;
 
 const USAGE: &str = "\
 gd2nds - compile a Godot 4 project into a Nintendo DS ROM
 
 Usage:
   gd2nds build <project_dir> [--out <dir>] [--emit-only]
+  gd2nds dump-scene <project_dir>
   gd2nds --version
   gd2nds --help
 
@@ -41,6 +57,13 @@ fn main() -> ExitCode {
             Ok(build_args) => run_build(build_args),
             Err(message) => {
                 eprintln!("error: {message}\n\n{USAGE}");
+                ExitCode::from(2)
+            }
+        },
+        Some("dump-scene") => match args.get(1..) {
+            Some([dir]) => run_dump_scene(Path::new(dir)),
+            _ => {
+                eprintln!("error: dump-scene needs one project directory\n\n{USAGE}");
                 ExitCode::from(2)
             }
         },
@@ -103,10 +126,21 @@ fn run_build(args: BuildArgs) -> ExitCode {
         None => eprintln!("warning: project.godot does not record a Godot version"),
     }
 
+    let (scenes, main_scene) = match compile_scenes(&args.project_dir, &config) {
+        Ok(compiled) => compiled,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    if main_scene.is_none() {
+        eprintln!("warning: the project has no main scene; the ROM will show nothing");
+    }
+
     let build_dir = args
         .out_dir
         .unwrap_or_else(|| args.project_dir.join(".gd2nds").join("build"));
-    let output = match emit::emit(&config, &build_dir) {
+    let output = match emit::emit(&config, &scenes, main_scene.as_deref(), &build_dir) {
         Ok(output) => output,
         Err(e) => {
             eprintln!("error: could not write {}: {e}", build_dir.display());
@@ -127,6 +161,180 @@ fn run_build(args: BuildArgs) -> ExitCode {
     run_make(&output.build_dir, &output.rom_name)
 }
 
+/// One scene, ready for the DS.
+struct Compiled {
+    scene: Scene,
+    plan: SpritePlan,
+    vram: VramPlan,
+    /// The LZ77-compressed scene file.
+    data: Vec<u8>,
+}
+
+fn compile_scene(project_dir: &Path, path: &Path) -> Result<Compiled, String> {
+    let scene = Scene::load(project_dir, path).map_err(|e| e.to_string())?;
+    let plan = sprites::plan_sprites(&scene).map_err(|e| e.to_string())?;
+    let vram = vram::plan(&plan.graphics, &plan.graphic_sources)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let data = scene_bin::encode_compressed(&scene, &plan, &vram)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Compiled {
+        scene,
+        plan,
+        vram,
+        data,
+    })
+}
+
+/// Compile every scene in the project, so the game can change to any of
+/// them. A broken main scene stops the build; a broken other scene is left
+/// out with a warning, since the game may never load it.
+/// Returns the scenes and the main scene's path inside the project.
+fn compile_scenes(
+    project_dir: &Path,
+    config: &ProjectConfig,
+) -> Result<(Vec<PackedScene>, Option<String>), String> {
+    let main_path = scene::main_scene_path(project_dir, config)?;
+    let mut files = scene::scene_files(project_dir);
+    if let Some(main) = &main_path {
+        if !main.is_file() {
+            return Err(format!(
+                "run/main_scene points to {}, which does not exist",
+                main.display()
+            ));
+        }
+        if !files.contains(main) {
+            files.push(main.clone());
+        }
+    }
+
+    let mut scenes = Vec::new();
+    for path in &files {
+        let rel_path = scene::project_rel_path(project_dir, path)
+            .ok_or_else(|| format!("{} is outside the project", path.display()))?;
+        match compile_scene(project_dir, path) {
+            Ok(compiled) => scenes.push(PackedScene {
+                rel_path,
+                data: compiled.data,
+            }),
+            Err(message) if Some(path) == main_path.as_ref() => return Err(message),
+            Err(message) => eprintln!(
+                "warning: {message}\nwarning: res://{rel_path} is left out of the ROM; \
+                 changing to it on the DS will fail"
+            ),
+        }
+    }
+
+    let main_rel = main_path.and_then(|p| scene::project_rel_path(project_dir, &p));
+    Ok((scenes, main_rel))
+}
+
+/// Print the main scene's node tree, sprites, VRAM plan and scene file,
+/// for debugging.
+fn run_dump_scene(project_dir: &Path) -> ExitCode {
+    let config = match ProjectConfig::load(project_dir) {
+        Ok(config) => config,
+        Err(e) => {
+            eprintln!("error: {}: {e}", project_dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
+    let path = match scene::main_scene_path(project_dir, &config) {
+        Ok(Some(path)) => path,
+        Ok(None) => {
+            eprintln!("error: the project has no main scene (run/main_scene)");
+            return ExitCode::FAILURE;
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let Compiled {
+        scene,
+        plan,
+        vram,
+        data,
+    } = match compile_scene(project_dir, &path) {
+        Ok(compiled) => compiled,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    println!("{}", scene.path.display());
+    println!("\nNodes (global transforms):");
+    for (i, node) in scene.nodes.iter().enumerate() {
+        let parent = node.parent.map_or("-".to_string(), |p| p.to_string());
+        let hidden = if node.global_visible { "" } else { "  hidden" };
+        let g = &node.global;
+        let (x, y) = node.global_position();
+        let place = if !node.is_canvas_item() {
+            "no transform".to_string()
+        } else if g.is_translation() {
+            format!("at ({x:.1}, {y:.1})")
+        } else {
+            let rotation = g.x.1.atan2(g.x.0).to_degrees();
+            let sx = g.x.0.hypot(g.x.1);
+            let sy = (g.x.0 * g.y.1 - g.y.0 * g.x.1) / sx;
+            format!("at ({x:.1}, {y:.1}) rotated {rotation:.1} deg, scaled ({sx:.2}, {sy:.2})")
+        };
+        println!(
+            "  {i:<3}{:<12}{:<18}parent {parent:<4}{place}{hidden}",
+            node.name, node.type_name
+        );
+    }
+
+    println!(
+        "\nGraphics ({} palette colours, {} KB of sprite VRAM in {} bank(s), {}-byte steps):",
+        plan.palette.colors().len() - 1,
+        vram.used.div_ceil(1024),
+        vram.banks(),
+        vram.step
+    );
+    for (i, g) in plan.graphics.iter().enumerate() {
+        println!(
+            "  {i:<3}{} in a {}x{} shape at VRAM +0x{:05x}",
+            plan.graphic_sources[i], g.shape.width, g.shape.height, vram.offsets[i]
+        );
+    }
+
+    println!("\nSprites:");
+    for s in &plan.sprites {
+        let node = &scene.nodes[s.node];
+        let state = if s.playing { "playing" } else { "still" };
+        let affine = match sprites::affine_matrix(&node.global, s.flip_h, s.flip_v) {
+            Some(m) => format!(", affine {m:?}"),
+            None => String::new(),
+        };
+        println!(
+            "  {:<12}node {}, {} frame(s), {state}{}{}{affine}",
+            s.name,
+            s.node,
+            s.frames.len(),
+            if s.flip_h { ", flip_h" } else { "" },
+            if s.flip_v { ", flip_v" } else { "" }
+        );
+        for f in &s.frames {
+            println!(
+                "      graphic {} at ({}, {}) from the node for {} ticks",
+                f.graphic, f.dx, f.dy, f.ticks
+            );
+        }
+    }
+
+    match scene_bin::read_header(&data) {
+        Ok(h) => println!(
+            "\nScene file: {} bytes, {} unpacked (format {})",
+            data.len(),
+            h.total_size,
+            h.version
+        ),
+        Err(e) => println!("\nScene file: {} bytes, unreadable: {e}", data.len()),
+    }
+    ExitCode::SUCCESS
+}
+
 fn run_make(build_dir: &Path, rom_name: &str) -> ExitCode {
     let blocksds = std::env::var_os("BLOCKSDS")
         .map(PathBuf::from)
@@ -135,7 +343,7 @@ fn run_make(build_dir: &Path, rom_name: &str) -> ExitCode {
         eprintln!(
             "error: BlocksDS not found at {}.\n\
              Install BlocksDS and set BLOCKSDS, or build inside the BlocksDS Docker image:\n  \
-             docker run --rm -v \"$PWD:/work\" -w /work/{} skylyrac/blocksds:slim-latest make",
+             docker run --rm -v \"$PWD:/work\" -w /work/{} skylyrac/blocksds:slim-v2.0.2 make",
             blocksds.display(),
             build_dir.display()
         );

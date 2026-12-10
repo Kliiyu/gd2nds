@@ -1,19 +1,19 @@
-//! Minimal reader for Godot 4 `project.godot` files.
-//!
-//! Godot's text config format is INI-like: `[section]` headers, `key=value`
-//! lines and `;` comments. Values use Godot's constructor syntax. Milestone 1
-//! only needs a handful of plain string and integer values, so this reader keeps
-//! values as raw text and offers helpers to decode simple strings.
+//! project.rs
+//! Reader for Godot 4 `project.godot` files, on top of the shared text
+//! resource parser in `resource.rs`.
 
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::Path;
 
+use crate::resource::{self, ResourceError};
+use crate::variant::Value;
+
 /// The Godot minor version gd2nds targets.
 pub const TARGET_GODOT_VERSION: &str = "4.7";
 
 /// `config_version` written by Godot 4.x.
-const GODOT4_CONFIG_VERSION: &str = "5";
+const GODOT4_CONFIG_VERSION: i64 = 5;
 
 #[derive(Debug)]
 pub enum ProjectError {
@@ -51,11 +51,20 @@ impl From<std::io::Error> for ProjectError {
     }
 }
 
-/// Raw key/value pairs of a `project.godot`, grouped by section.
+impl From<ResourceError> for ProjectError {
+    fn from(e: ResourceError) -> Self {
+        ProjectError::Parse {
+            line: e.line,
+            message: e.message,
+        }
+    }
+}
+
+/// The properties of a `project.godot`, grouped by section.
 /// Keys before the first section live in the "" section.
 #[derive(Debug, Default)]
 pub struct ProjectConfig {
-    sections: BTreeMap<String, BTreeMap<String, String>>,
+    sections: BTreeMap<String, BTreeMap<String, Value>>,
 }
 
 impl ProjectConfig {
@@ -66,67 +75,33 @@ impl ProjectConfig {
 
     pub fn parse(text: &str) -> Result<Self, ProjectError> {
         let mut config = ProjectConfig::default();
-        let mut section = String::new();
-        let mut lines = text.lines().enumerate().peekable();
-
-        while let Some((idx, raw)) = lines.next() {
-            let line = raw.trim();
-            if line.is_empty() || line.starts_with(';') {
-                continue;
-            }
-            if let Some(rest) = line.strip_prefix('[') {
-                let name = rest.strip_suffix(']').ok_or(ProjectError::Parse {
-                    line: idx + 1,
-                    message: "section header is missing ']'".into(),
-                })?;
-                section = name.trim().to_string();
-                continue;
-            }
-            let (key, value) = line.split_once('=').ok_or(ProjectError::Parse {
-                line: idx + 1,
-                message: format!("expected key=value, found {line:?}"),
-            })?;
-
-            // Values such as dictionaries and arrays can span several lines.
-            // Keep reading until brackets and quotes balance.
-            let mut value = value.trim().to_string();
-            while !is_balanced(&value) {
-                match lines.next() {
-                    Some((_, more)) => {
-                        value.push('\n');
-                        value.push_str(more);
-                    }
-                    None => {
-                        return Err(ProjectError::Parse {
-                            line: idx + 1,
-                            message: format!("unterminated value for key {:?}", key.trim()),
-                        })
-                    }
-                }
-            }
-
+        for section in resource::parse(text)? {
             config
                 .sections
-                .entry(section.clone())
+                .entry(section.tag)
                 .or_default()
-                .insert(key.trim().to_string(), value);
+                .extend(section.props);
         }
 
-        let version = config.get("", "config_version").map(str::to_string);
-        if version.as_deref() != Some(GODOT4_CONFIG_VERSION) {
-            return Err(ProjectError::NotGodot4 { found: version });
+        match config.get("", "config_version") {
+            Some(Value::Int(GODOT4_CONFIG_VERSION)) => Ok(config),
+            Some(other) => Err(ProjectError::NotGodot4 {
+                found: Some(match other {
+                    Value::Int(n) => n.to_string(),
+                    _ => format!("{other:?}"),
+                }),
+            }),
+            None => Err(ProjectError::NotGodot4 { found: None }),
         }
-        Ok(config)
     }
 
-    /// The raw text of a value, exactly as written after `=`.
-    pub fn get(&self, section: &str, key: &str) -> Option<&str> {
-        self.sections.get(section)?.get(key).map(String::as_str)
+    pub fn get(&self, section: &str, key: &str) -> Option<&Value> {
+        self.sections.get(section)?.get(key)
     }
 
-    /// A value decoded as a Godot string literal (`"..."`).
+    /// A value that is a String or StringName.
     pub fn get_string(&self, section: &str, key: &str) -> Option<String> {
-        decode_string(self.get(section, key)?)
+        self.get(section, key)?.as_str().map(str::to_string)
     }
 
     pub fn name(&self) -> String {
@@ -137,15 +112,12 @@ impl ProjectConfig {
 
     /// Feature strings from `config/features`, such as `["4.7", "GL Compatibility"]`.
     pub fn features(&self) -> Vec<String> {
-        let Some(raw) = self.get("application", "config/features") else {
-            return Vec::new();
-        };
-        let inner = raw
-            .trim()
-            .strip_prefix("PackedStringArray(")
-            .and_then(|s| s.strip_suffix(')'))
-            .unwrap_or("");
-        split_string_list(inner)
+        self.get("application", "config/features")
+            .and_then(|v| v.call_args("PackedStringArray"))
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect()
     }
 
     /// The Godot minor version the project was saved with, if recorded.
@@ -154,78 +126,12 @@ impl ProjectConfig {
             .into_iter()
             .find(|f| f.starts_with(|c: char| c.is_ascii_digit()) && f.contains('.'))
     }
-}
 
-fn is_balanced(value: &str) -> bool {
-    let mut depth: i32 = 0;
-    let mut in_string = false;
-    let mut escaped = false;
-    for c in value.chars() {
-        if in_string {
-            match c {
-                _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => in_string = false,
-                _ => {}
-            }
-            continue;
-        }
-        match c {
-            '"' => in_string = true,
-            '(' | '[' | '{' => depth += 1,
-            ')' | ']' | '}' => depth -= 1,
-            _ => {}
-        }
+    /// `run/main_scene`, which recent Godot versions write as a uid://
+    /// string and older ones as a res:// path.
+    pub fn main_scene(&self) -> Option<String> {
+        self.get_string("application", "run/main_scene")
     }
-    depth <= 0 && !in_string
-}
-
-/// Decode a Godot string literal. Returns `None` if `raw` is not a string.
-pub fn decode_string(raw: &str) -> Option<String> {
-    let inner = raw.trim().strip_prefix('"')?.strip_suffix('"')?;
-    let mut out = String::with_capacity(inner.len());
-    let mut chars = inner.chars();
-    while let Some(c) = chars.next() {
-        if c != '\\' {
-            out.push(c);
-            continue;
-        }
-        match chars.next() {
-            Some('n') => out.push('\n'),
-            Some('t') => out.push('\t'),
-            Some(other) => out.push(other),
-            None => out.push('\\'),
-        }
-    }
-    Some(out)
-}
-
-fn split_string_list(inner: &str) -> Vec<String> {
-    let mut items = Vec::new();
-    let mut current = String::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    for c in inner.chars() {
-        if in_string {
-            current.push(c);
-            match c {
-                _ if escaped => escaped = false,
-                '\\' => escaped = true,
-                '"' => in_string = false,
-                _ => {}
-            }
-        } else if c == '"' {
-            in_string = true;
-            current.push(c);
-        } else if c == ',' {
-            items.extend(decode_string(&current));
-            current.clear();
-        } else {
-            current.push(c);
-        }
-    }
-    items.extend(decode_string(&current));
-    items
 }
 
 #[cfg(test)]
@@ -260,7 +166,7 @@ jump={
     fn reads_multiline_values() {
         let cfg = ProjectConfig::parse(SAMPLE).unwrap();
         let jump = cfg.get("input", "jump").unwrap();
-        assert!(jump.starts_with('{') && jump.ends_with('}'));
+        assert_eq!(jump.get("deadzone").and_then(Value::as_f64), Some(0.5));
     }
 
     #[test]

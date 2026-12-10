@@ -26,11 +26,13 @@ macro_rules! embed {
 const TEMPLATE_FILES: &[EmbeddedFile] = &[
     embed!("source/main.c", "templates/rom/source/main.c"),
     embed!("runtime/include/gdds/gdds.h", "runtime/include/gdds/gdds.h"),
+    embed!("runtime/include/gdds/math.h", "runtime/include/gdds/math.h"),
     embed!(
         "runtime/include/gdds/scene_format.h",
         "runtime/include/gdds/scene_format.h"
     ),
     embed!("runtime/src/gdds.c", "runtime/src/gdds.c"),
+    embed!("runtime/src/math.c", "runtime/src/math.c"),
     embed!("runtime/src/scene.c", "runtime/src/scene.c"),
 ];
 

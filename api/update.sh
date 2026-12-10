@@ -7,9 +7,15 @@ want="4.7.1.stable"
 godot="${1:?usage: api/update.sh /path/to/godot}"
 # Resolve the binary before changing directory, so a relative path works.
 case "$godot" in
-    */*) godot="$(cd "$(dirname "$godot")" && pwd)/$(basename "$godot")" ;;
+    */*)
+        [ -f "$godot" ] || { echo "error: $godot not found" >&2; exit 1; }
+        godot="$(cd "$(dirname "$godot")" && pwd)/$(basename "$godot")" ;;
 esac
-version=$("$godot" --version | head -n1)
+if ! version=$("$godot" --version 2>/dev/null); then
+    echo "error: can't run $godot --version" >&2
+    exit 1
+fi
+version=$(printf '%s\n' "$version" | head -n1)
 case "$version" in
     "$want".*|"$want") ;;
     *) echo "error: $godot is Godot $version; gd2nds pins Godot $want" >&2; exit 1 ;;

@@ -14,17 +14,13 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "gdds/math.h"
+
 #define GDDS_SCREEN_WIDTH  256
 #define GDDS_SCREEN_HEIGHT 192
 
 // Most nodes a scene can have. gd2nds checks this at build time.
 #define GD_MAX_NODES 1024
-
-// 20.12 fixed point: 4096 is 1.0.
-typedef int32_t fx32;
-#define FX_SHIFT 12
-#define FX_ONE   (1 << FX_SHIFT)
-#define FX(n)    ((fx32)((n) * FX_ONE))
 
 // A 2D transform laid out like Godot's Transform2D: a point p maps to
 // x * p.x + y * p.y + origin.

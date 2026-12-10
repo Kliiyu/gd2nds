@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+#include <time.h>
+
 #include <nds.h>
 
 #include "gdds/gdds.h"
@@ -12,6 +14,9 @@ void gdds_init(void)
 
     // The bottom screen shows a text console for logs.
     consoleDemoInit();
+
+    // Godot seeds its random number generator at startup too.
+    gd_math_seed((uint32_t)time(NULL));
 }
 
 void gdds_frame_begin(void)

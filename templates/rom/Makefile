@@ -12,14 +12,11 @@ GAME_AUTHOR	:= gd2nds + BlocksDS
 
 # Source code paths
 
-SOURCEDIRS	:= source runtime/src scripts
-INCLUDEDIRS	:= source runtime/include scripts
+SOURCEDIRS	:= source runtime/src
+INCLUDEDIRS	:= source runtime/include
 GFXDIRS		:=
 BINDIRS		:=
 AUDIODIRS	:=
-NITROFSDIR	:= nitrofs
-
-# GDScript's int wraps around on overflow; so does the C it compiles to.
-CFLAGS		:= -fwrapv
+NITROFSDIR	:=
 
 include $(BLOCKSDS)/sys/default_makefiles/rom_arm9/Makefile

@@ -1,0 +1,48 @@
+[gd_scene format=3 uid="uid://dpl4y3rm0v3s1"]
+
+[ext_resource type="Script" uid="uid://s6f0oopg0mkb" path="res://player.gd" id="1_pl4y3"]
+[ext_resource type="Texture2D" uid="uid://c5twh2mom51g2" path="res://sprites/player.png" id="2_pl4y3"]
+[ext_resource type="Script" uid="uid://bxatvsuy3gs0o" path="res://enemy.gd" id="3_en3my"]
+[ext_resource type="Texture2D" uid="uid://cqqp6270k8nl1" path="res://sprites/enemy_sheet.png" id="4_en3my"]
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_f1"]
+atlas = ExtResource("4_en3my")
+region = Rect2(0, 0, 16, 16)
+
+[sub_resource type="AtlasTexture" id="AtlasTexture_f2"]
+atlas = ExtResource("4_en3my")
+region = Rect2(16, 0, 16, 16)
+
+[sub_resource type="SpriteFrames" id="SpriteFrames_en3my"]
+animations = [{
+"frames": [{
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_f1")
+}, {
+"duration": 1.0,
+"texture": SubResource("AtlasTexture_f2")
+}],
+"loop": 1,
+"name": &"default",
+"speed": 6.0
+}]
+
+[node name="Main" type="Node2D"]
+
+[node name="Enemy" type="AnimatedSprite2D" parent="."]
+position = Vector2(192, 64)
+sprite_frames = SubResource("SpriteFrames_en3my")
+autoplay = "default"
+script = ExtResource("3_en3my")
+height = 10.0
+
+[node name="Player" type="Sprite2D" parent="."]
+position = Vector2(64, 96)
+texture = ExtResource("2_pl4y3")
+script = ExtResource("1_pl4y3")
+speed = 70.0
+
+[node name="Shadow" type="Sprite2D" parent="Player"]
+position = Vector2(0, 9)
+scale = Vector2(1, 0.25)
+texture = ExtResource("2_pl4y3")

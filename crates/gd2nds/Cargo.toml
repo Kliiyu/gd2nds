@@ -7,3 +7,5 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+gd2nds-gdscript = { path = "../gd2nds-gdscript" }
+image = { version = "0.25.10", default-features = false, features = ["png"] }

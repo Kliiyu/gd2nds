@@ -1,14 +1,25 @@
 // SPDX-License-Identifier: MIT
 //
-// Milestone 1 test program. Later milestones replace this file with code
-// generated from the project's scenes and scripts.
+// The game loop. gd2nds packs the project's scenes into NitroFS, names
+// the main scene in gd2nds_project.h, and compiles the scripts into
+// scripts/. Each frame runs the scripts, then draws the scene.
 
 #include <stdio.h>
 
+#include <filesystem.h>
 #include <nds.h>
 
 #include "gdds/gdds.h"
+#include "gdds/script.h"
 #include "gd2nds_project.h"
+
+#ifdef GD2NDS_MAIN_SCENE
+static void halt(void)
+{
+    while (1)
+        swiWaitForVBlank();
+}
+#endif
 
 int main(int argc, char **argv)
 {
@@ -16,46 +27,31 @@ int main(int argc, char **argv)
     (void)argv;
 
     gdds_init();
-
     printf("gd2nds %s\n\n", GD2NDS_VERSION);
-    printf("Project: %s\n\n", GD2NDS_PROJECT_NAME);
-    printf("D-pad: move the sprite\n");
+    printf("Project: %s\n", GD2NDS_PROJECT_NAME);
 
-    uint16_t *sprite = gdds_test_sprite_create();
-    if (sprite == NULL)
+#ifdef GD2NDS_MAIN_SCENE
+    if (!nitroFSInit(NULL))
     {
-        printf("\nerror: out of sprite VRAM\n");
-        while (1)
-            swiWaitForVBlank();
+        printf("\nerror: could not open NitroFS.\n"
+               "Run the .nds in an emulator or a\n"
+               "flashcart that supports it.\n");
+        halt();
     }
-
-    int x = (GDDS_SCREEN_WIDTH - 16) / 2;
-    int y = (GDDS_SCREEN_HEIGHT - 16) / 2;
+    if (!gd_scene_change(GD2NDS_MAIN_SCENE))
+    {
+        printf("\nerror: %s\n", gd_scene_error());
+        halt();
+    }
+#else
+    printf("\nThe project has no main scene.\n");
+#endif
 
     while (1)
     {
         gdds_frame_begin();
-
-        uint32_t held = keysHeld();
-        if (held & KEY_LEFT)
-            x--;
-        if (held & KEY_RIGHT)
-            x++;
-        if (held & KEY_UP)
-            y--;
-        if (held & KEY_DOWN)
-            y++;
-
-        if (x < 0)
-            x = 0;
-        if (x > GDDS_SCREEN_WIDTH - 16)
-            x = GDDS_SCREEN_WIDTH - 16;
-        if (y < 0)
-            y = 0;
-        if (y > GDDS_SCREEN_HEIGHT - 16)
-            y = GDDS_SCREEN_HEIGHT - 16;
-
-        gdds_sprite_show(0, x, y, sprite);
+        gd_scene_process();
+        gd_scene_update();
         gdds_frame_end();
     }
 

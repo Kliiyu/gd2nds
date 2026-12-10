@@ -30,9 +30,10 @@ jobs:
           cargo run --release -- build tests/projects/hello --out build/hello --emit-only
           cargo run --release -- build tests/projects/sprites --out build/sprites --emit-only
           cargo run --release -- build tests/projects/transforms --out build/transforms --emit-only
+          cargo run --release -- build tests/projects/player --out build/player --emit-only
       - name: Build ROMs with BlocksDS
         run: |
-          for p in hello sprites transforms; do
+          for p in hello sprites transforms player; do
             docker run --rm -v "$PWD:/work" -w /work/build/$p \
               --user "$(id -u):$(id -g)" \
               skylyrac/blocksds:slim-v2.0.2 make

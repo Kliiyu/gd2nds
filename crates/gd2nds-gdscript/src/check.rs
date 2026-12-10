@@ -252,6 +252,14 @@ impl Checker {
             return Err(self.errors);
         }
         for c in 0..self.units.len() {
+            if let Err(d) = self.check_inherited_names(c) {
+                self.report(c, d);
+            }
+        }
+        if !self.errors.is_empty() {
+            return Err(self.errors);
+        }
+        for c in 0..self.units.len() {
             self.check_bodies(c);
         }
         if self.errors.is_empty() {
@@ -593,6 +601,42 @@ impl Checker {
                     format!("in {}", self.units[cls].res)
                 };
                 return err(pos, format!("'{name}' is already declared {whose}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Methods are declared before variables, and a method may override
+    /// one from a base script, so `check_new_name` can't see every clash
+    /// between a method and a variable, constant, signal or enum value of
+    /// another script in the chain. Once everything is declared, check
+    /// those here.
+    fn check_inherited_names(&self, c: ClassId) -> R<()> {
+        let chain = self.class_chain(c);
+        for m in &self.units[c].ast.members {
+            let (names, is_func): (Vec<&str>, bool) = match m {
+                ast::Member::Func(f) => (vec![f.name.as_str()], true),
+                ast::Member::Var(v) => (vec![v.name.as_str()], false),
+                ast::Member::Const(k) => (vec![k.name.as_str()], false),
+                ast::Member::Signal(s) => (vec![s.name.as_str()], false),
+                ast::Member::Enum(e) => match &e.name {
+                    Some(name) => (vec![name.as_str()], false),
+                    None => (e.values.iter().map(|v| v.name.as_str()).collect(), false),
+                },
+            };
+            for name in names {
+                for &base in &chain[1..] {
+                    let k = &self.program.classes[base];
+                    let clash = if is_func {
+                        k.members.iter().any(|x| x.name == name)
+                    } else {
+                        k.methods.iter().any(|x| x.name == name)
+                    };
+                    if clash {
+                        let res = &self.units[base].res;
+                        return err(m.pos(), format!("'{name}' is already declared in {res}"));
+                    }
+                }
             }
         }
         Ok(())

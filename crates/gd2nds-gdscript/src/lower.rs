@@ -83,9 +83,14 @@ fn lower_class(
         let vars = fx.vars;
         for (path, ty) in fx.new_caches {
             if !node_cache.iter().any(|(p, _, _)| *p == path) {
+                // The index keeps `$A/B` and `$A_B` apart; extra leading
+                // '_' keep clear of a field the script declares itself.
+                let mut name = format!("_node{}_{}", node_cache.len(), c_safe(&path));
+                while fields.iter().any(|f| f.name == name) {
+                    name.insert(0, '_');
+                }
                 fields.push(ir::Field {
-                    // The index keeps `$A/B` and `$A_B` apart.
-                    name: format!("_node{}_{}", node_cache.len(), c_safe(&path)),
+                    name,
                     ty: ty.clone(),
                     export: false,
                 });
@@ -983,6 +988,20 @@ mod tests {
             panic!()
         };
         assert!(matches!(args[0], Expr::Field { field: 0, .. }));
+    }
+
+    #[test]
+    fn cache_names_avoid_declared_fields() {
+        let p = lower_src(&[(
+            "res://a.gd",
+            "extends Node2D\nvar _node0_Arm := 1\nfunc f() -> Node:\n\treturn $Arm\n",
+        )]);
+        let names: Vec<&str> = p.classes[0]
+            .fields
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, ["_node0_Arm", "__node0_Arm"]);
     }
 
     #[test]

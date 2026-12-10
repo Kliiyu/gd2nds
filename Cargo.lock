@@ -71,6 +71,7 @@ dependencies = [
 name = "gd2nds"
 version = "0.1.0"
 dependencies = [
+ "gd2nds-gdscript",
  "image",
 ]
 

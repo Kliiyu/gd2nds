@@ -8,6 +8,7 @@
 
 mod emit;
 mod gfx;
+mod input_map;
 mod lz77;
 mod project;
 mod resource;
@@ -140,7 +141,28 @@ fn run_build(args: BuildArgs) -> ExitCode {
     let build_dir = args
         .out_dir
         .unwrap_or_else(|| args.project_dir.join(".gd2nds").join("build"));
-    let scripts: Vec<(String, String)> = Vec::new();
+    let input_map = match input_map::InputMap::from_project(&config) {
+        Ok(map) => map,
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    // No script uses an action yet: compiling scripts comes next.
+    let used_actions: Vec<String> = Vec::new();
+    let input_header = match input_map.header(&used_actions, gd2nds_gdscript::emit_c::c_ident) {
+        Ok((header, warnings)) => {
+            for w in warnings {
+                eprintln!("warning: {w}");
+            }
+            header
+        }
+        Err(message) => {
+            eprintln!("error: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let scripts = vec![("gd2nds_input.h".to_string(), input_header)];
     let output = match emit::emit(
         &config,
         &scenes,

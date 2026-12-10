@@ -36,6 +36,7 @@ const TEMPLATE_FILES: &[EmbeddedFile] = &[
         "runtime/include/gdds/scene_format.h"
     ),
     embed!("runtime/src/gdds.c", "runtime/src/gdds.c"),
+    embed!("runtime/src/input.c", "runtime/src/input.c"),
     embed!("runtime/src/internal.h", "runtime/src/internal.h"),
     embed!("runtime/src/math.c", "runtime/src/math.c"),
     embed!("runtime/src/scene.c", "runtime/src/scene.c"),
@@ -128,7 +129,7 @@ pub fn emit(
         std::fs::remove_dir_all(&scripts_dir)?;
     }
     std::fs::create_dir_all(&scripts_dir)?;
-    if scripts.is_empty() {
+    if !scripts.iter().any(|(path, _)| path == "gd2nds_scripts.c") {
         write_file(&scripts_dir.join("gd2nds_scripts.c"), NO_SCRIPTS.as_bytes())?;
     }
     for (path, contents) in scripts {

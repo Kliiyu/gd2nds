@@ -5,6 +5,7 @@
 #include <nds.h>
 
 #include "gdds/gdds.h"
+#include "internal.h"
 
 void gdds_init(void)
 {
@@ -22,6 +23,7 @@ void gdds_init(void)
 void gdds_frame_begin(void)
 {
     scanKeys();
+    gd__input_update(keysHeld());
 }
 
 void gdds_frame_end(void)

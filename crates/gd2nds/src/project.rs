@@ -99,6 +99,11 @@ impl ProjectConfig {
         self.sections.get(section)?.get(key)
     }
 
+    /// Every key and value of a section, in order; none if it is missing.
+    pub fn section(&self, section: &str) -> impl Iterator<Item = (&String, &Value)> {
+        self.sections.get(section).into_iter().flatten()
+    }
+
     /// A value that is a String or StringName.
     pub fn get_string(&self, section: &str, key: &str) -> Option<String> {
         self.get(section, key)?.as_str().map(str::to_string)

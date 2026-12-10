@@ -1,6 +1,7 @@
 //! scene.rs
 //! Loads a `.tscn` into a flat node table: resources by id, nodes with
-//! parent indices, and each node's local and global 2D transform.
+//! parent indices, each node's local and global 2D transform, the script
+//! attached to it, and the scene's signal connections.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -9,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crate::project::ProjectConfig;
 use crate::resource::{self, Section};
 use crate::transform::Transform2D;
-use crate::variant::Value;
+use crate::variant::{ResourceRef, Value};
 
 #[derive(Debug)]
 pub struct SceneError {
@@ -37,14 +38,46 @@ pub struct Scene {
     pub ext_resources: Vec<ExtResource>,
     pub sub_resources: Vec<SubResource>,
     pub nodes: Vec<Node>,
+    /// `[connection]` sections, in file order.
+    pub connections: Vec<Connection>,
 }
 
 #[derive(Debug)]
 pub struct ExtResource {
     pub id: String,
     pub type_name: String,
+    /// The path as written, such as `res://player.gd`.
+    pub res: String,
     /// Absolute path on disk, with res:// resolved.
     pub path: PathBuf,
+}
+
+/// A script attached to a node with `script = ExtResource(...)`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScriptRef {
+    /// The path as written, such as `res://player.gd`.
+    pub res: String,
+    /// Absolute path on disk.
+    pub path: PathBuf,
+}
+
+/// A signal connection from the editor's Node dock:
+/// `[connection signal="timeout" from="Timer" to="." method="_on_timeout"]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Connection {
+    pub signal: String,
+    /// Index of the node that emits the signal.
+    pub from: usize,
+    /// Index of the node whose method is called.
+    pub to: usize,
+    pub method: String,
+    /// Godot's `ConnectFlags`, such as 4 for one-shot.
+    pub flags: i64,
+    /// Extra arguments passed after the signal's own.
+    pub binds: Vec<Value>,
+    /// How many of the signal's own arguments to drop from the end.
+    pub unbinds: i64,
+    pub line: usize,
 }
 
 #[derive(Debug)]
@@ -75,6 +108,11 @@ pub struct Node {
     pub global: Transform2D,
     /// False if this node or a 2D parent has `visible = false`.
     pub global_visible: bool,
+    /// The path from the scene's root: "." for the root, "Body/Arm" for a
+    /// grandchild.
+    pub path: String,
+    /// The attached script, if any.
+    pub script: Option<ScriptRef>,
     pub line: usize,
 }
 
@@ -150,6 +188,12 @@ impl Node {
     pub fn flip_v(&self) -> bool {
         self.bool_prop("flip_v", false)
     }
+
+    /// Whether the node can be found with `%Name` ("Access as Unique Name").
+    // Used by the script compiler, which arrives in a later step.
+    pub fn unique_name(&self) -> bool {
+        self.bool_prop("unique_name_in_owner", false)
+    }
 }
 
 /// Node types that have a 2D transform, so their children are placed
@@ -193,6 +237,7 @@ impl Scene {
             ext_resources: Vec::new(),
             sub_resources: Vec::new(),
             nodes: Vec::new(),
+            connections: Vec::new(),
         };
         // Node path ("." for the root, "Group/Coin" for a grandchild) -> index.
         let mut paths: HashMap<String, usize> = HashMap::new();
@@ -210,6 +255,7 @@ impl Scene {
                     scene.ext_resources.push(ExtResource {
                         id,
                         type_name,
+                        res,
                         path: file,
                     });
                 }
@@ -259,7 +305,16 @@ impl Scene {
                         }
                     };
 
-                    paths.insert(own_path, scene.nodes.len());
+                    let script = match section.prop("script") {
+                        None | Some(Value::Nil) => None,
+                        Some(value) => Some(
+                            scene
+                                .script_ref(value)
+                                .map_err(|m| err(section.line, format!("{name}: {m}")))?,
+                        ),
+                    };
+
+                    paths.insert(own_path.clone(), scene.nodes.len());
                     scene.nodes.push(Node {
                         name,
                         type_name,
@@ -268,10 +323,48 @@ impl Scene {
                         local: Transform2D::IDENTITY,
                         global: Transform2D::IDENTITY,
                         global_visible: true,
+                        path: own_path,
+                        script,
                         line: section.line,
                     });
                 }
-                // `connection` (signals) and others come in later milestones.
+                "connection" => {
+                    let line = section.line;
+                    let attr = |key| required_attr(section, key).map_err(|m| err(line, m));
+                    let signal = attr("signal")?;
+                    let method = attr("method")?;
+                    let node = |key| -> Result<usize, SceneError> {
+                        let path = attr(key)?;
+                        paths.get(&path).copied().ok_or_else(|| {
+                            err(line, format!("connection {key}={path:?}: no such node"))
+                        })
+                    };
+                    let from = node("from")?;
+                    let to = node("to")?;
+                    let flags = match section.attr("flags") {
+                        Some(Value::Int(n)) => *n,
+                        _ => 0,
+                    };
+                    let unbinds = match section.attr("unbinds") {
+                        Some(Value::Int(n)) => *n,
+                        _ => 0,
+                    };
+                    let binds = match section.attr("binds") {
+                        Some(Value::Array(items)) => items.clone(),
+                        _ => Vec::new(),
+                    };
+                    scene.connections.push(Connection {
+                        signal,
+                        from,
+                        to,
+                        method,
+                        flags,
+                        binds,
+                        unbinds,
+                        line,
+                    });
+                }
+                // `editable` and others come in later milestones.
                 _ => {}
             }
         }
@@ -313,6 +406,76 @@ impl Scene {
             node.global = base * local;
             node.global_visible = visible;
         }
+    }
+
+    /// Resolve a node's `script = ...` value to the script file.
+    fn script_ref(&self, value: &Value) -> Result<ScriptRef, String> {
+        match value.resource_ref() {
+            Some(ResourceRef::Ext(id)) => {
+                let ext = self
+                    .ext(id)
+                    .ok_or_else(|| format!("script ExtResource(\"{id}\") is not declared"))?;
+                if ext.type_name != "Script" && ext.type_name != "GDScript" {
+                    return Err(format!(
+                        "script ExtResource(\"{id}\") is a {}, not a script",
+                        ext.type_name
+                    ));
+                }
+                if !ext.res.ends_with(".gd") {
+                    return Err(format!(
+                        "script {} is not a .gd file; only GDScript can be compiled",
+                        ext.res
+                    ));
+                }
+                Ok(ScriptRef {
+                    res: ext.res.clone(),
+                    path: ext.path.clone(),
+                })
+            }
+            Some(ResourceRef::Sub(_)) => {
+                Err("built-in scripts are not supported yet; save the script to a .gd file".into())
+            }
+            None => Err(format!("script = {value:?} is not a script resource")),
+        }
+    }
+
+    /// The node `path` leads to from node `from`, the way `get_node` reads
+    /// it: names separated by `/`, `..` for the parent, `.` for the node
+    /// itself, and `%Name` for a node marked "Access as Unique Name".
+    /// Absolute paths (`/root/...`) can't be resolved inside one scene.
+    pub fn get_node(&self, from: usize, path: &str) -> Option<usize> {
+        if path.starts_with('/') {
+            return None;
+        }
+        let mut current = from;
+        for part in path.split('/') {
+            current = match part {
+                "" | "." => current,
+                ".." => self.nodes[current].parent?,
+                unique if unique.starts_with('%') => {
+                    let name = &unique[1..];
+                    self.nodes
+                        .iter()
+                        .position(|n| n.unique_name() && n.name == name)?
+                }
+                name => self
+                    .nodes
+                    .iter()
+                    .enumerate()
+                    .find(|(_, n)| n.parent == Some(current) && n.name == name)
+                    .map(|(i, _)| i)?,
+            };
+        }
+        Some(current)
+    }
+
+    /// Indices of the nodes that have `script` attached, by its res:// path.
+    pub fn nodes_with_script<'a>(&'a self, res: &'a str) -> impl Iterator<Item = usize> + 'a {
+        self.nodes
+            .iter()
+            .enumerate()
+            .filter(move |(_, n)| n.script.as_ref().is_some_and(|s| s.res == res))
+            .map(|(i, _)| i)
     }
 
     pub fn ext(&self, id: &str) -> Option<&ExtResource> {
@@ -523,6 +686,76 @@ mod tests {
         )
         .unwrap_err();
         assert!(err.message.contains("not found"), "{err}");
+    }
+
+    fn player_dir() -> PathBuf {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/player")
+    }
+
+    #[test]
+    fn keeps_attached_scripts() {
+        let dir = player_dir();
+        let scene = Scene::load(&dir, &dir.join("main.tscn")).unwrap();
+        let player = &scene.nodes[scene.get_node(0, "Player").unwrap()];
+        let script = player.script.as_ref().unwrap();
+        assert_eq!(script.res, "res://player.gd");
+        assert!(script.path.ends_with("player.gd"));
+        assert_eq!(player.path, "Player");
+        // Exported values set in the editor stay in the node's properties.
+        assert_eq!(player.f64_prop("speed", 0.0), 70.0);
+        assert!(scene.nodes[0].script.is_none());
+        assert_eq!(scene.nodes_with_script("res://enemy.gd").count(), 1);
+    }
+
+    #[test]
+    fn resolves_node_paths() {
+        let scene = parse(
+            "[gd_scene format=3]\n[node name=\"Root\" type=\"Node2D\"]\n\
+             [node name=\"Body\" type=\"Node2D\" parent=\".\"]\n\
+             [node name=\"Arm\" type=\"Sprite2D\" parent=\"Body\"]\n\
+             [node name=\"Score\" type=\"Node2D\" parent=\"Body/Arm\"]\nunique_name_in_owner = true\n",
+        )
+        .unwrap();
+        assert_eq!(scene.get_node(0, "Body/Arm"), Some(2));
+        assert_eq!(scene.get_node(2, ".."), Some(1));
+        assert_eq!(scene.get_node(2, "../.."), Some(0));
+        assert_eq!(scene.get_node(1, "."), Some(1));
+        assert_eq!(scene.get_node(0, "%Score"), Some(3));
+        assert_eq!(scene.get_node(0, "Nope"), None);
+        assert_eq!(scene.get_node(0, ".."), None);
+        assert_eq!(scene.nodes[3].path, "Body/Arm/Score");
+    }
+
+    #[test]
+    fn reads_connections() {
+        let scene = parse(
+            "[gd_scene format=3]\n[node name=\"Root\" type=\"Node2D\"]\n\
+             [node name=\"Timer\" type=\"Timer\" parent=\".\"]\n\
+             [connection signal=\"timeout\" from=\"Timer\" to=\".\" method=\"_on_timeout\" flags=4 binds=[1]]\n",
+        )
+        .unwrap();
+        let c = &scene.connections[0];
+        assert_eq!((c.signal.as_str(), c.from, c.to), ("timeout", 1, 0));
+        assert_eq!((c.method.as_str(), c.flags), ("_on_timeout", 4));
+        assert_eq!(c.binds, [Value::Int(1)]);
+        assert_eq!(c.line, 4);
+
+        let err = parse(
+            "[gd_scene format=3]\n[node name=\"Root\" type=\"Node2D\"]\n\
+             [connection signal=\"x\" from=\"Gone\" to=\".\" method=\"m\"]\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("no such node"), "{err}");
+    }
+
+    #[test]
+    fn rejects_built_in_scripts() {
+        let err = parse(
+            "[gd_scene format=3]\n[sub_resource type=\"GDScript\" id=\"s\"]\n\
+             [node name=\"Root\" type=\"Node2D\"]\nscript = SubResource(\"s\")\n",
+        )
+        .unwrap_err();
+        assert!(err.message.contains("built-in scripts"), "{err}");
     }
 
     #[test]

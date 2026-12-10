@@ -11,19 +11,10 @@
 
 #include "gdds/gdds.h"
 #include "gdds/scene_format.h"
+#include "internal.h"
 
 #define GD_MAX_SPRITES  128
 #define GD_MAX_AFFINE   32
-
-typedef struct {
-    gd_transform local;
-    gd_transform global;        // as of the last gd_scene_update()
-    const char *name;           // points into the scene file
-    uint16_t parent;            // GD_NO_PARENT for the root
-    uint8_t type;               // GD_TYPE_*
-    uint8_t flags;              // GD_NODE_*
-    bool visible_in_tree;
-} gd_node;
 
 typedef struct {
     uint16_t frame;
@@ -39,13 +30,9 @@ static const gd_sprite_desc *sprite_descs;
 static const gd_frame *frames;
 static const gd_graphic *graphics;
 
-static gd_node node_pool[GD_MAX_NODES];
-static int node_count;
 static gd_sprite_state sprite_state[GD_MAX_SPRITES];
 
 static char error_message[256];
-
-static const gd_transform identity = { FX_ONE, 0, 0, FX_ONE, 0, 0 };
 
 static bool fail(const char *format, const char *detail)
 {
@@ -70,19 +57,6 @@ static inline fx32 fx_mul(fx32 a, fx32 b)
 static inline int fx_round(fx32 v)
 {
     return (v + (FX_ONE / 2)) >> FX_SHIFT;
-}
-
-// parent * child: apply child first, like Godot.
-static gd_transform transform_mul(const gd_transform *p, const gd_transform *c)
-{
-    gd_transform r;
-    r.x_x = fx_mul(p->x_x, c->x_x) + fx_mul(p->y_x, c->x_y);
-    r.x_y = fx_mul(p->x_y, c->x_x) + fx_mul(p->y_y, c->x_y);
-    r.y_x = fx_mul(p->x_x, c->y_x) + fx_mul(p->y_x, c->y_y);
-    r.y_y = fx_mul(p->x_y, c->y_x) + fx_mul(p->y_y, c->y_y);
-    r.o_x = fx_mul(p->x_x, c->o_x) + fx_mul(p->y_x, c->o_y) + p->o_x;
-    r.o_y = fx_mul(p->x_y, c->o_x) + fx_mul(p->y_y, c->o_y) + p->o_y;
-    return r;
 }
 
 static inline bool is_translation(const gd_transform *t)
@@ -184,7 +158,9 @@ static bool validate(const gd_scene_header *h, size_t size)
         !section_fits(h, h->frames_off, h->frame_count, sizeof(gd_frame)) ||
         !section_fits(h, h->graphics_off, h->graphic_count, sizeof(gd_graphic)) ||
         !section_fits(h, h->palette_off, h->palette_count, 2) ||
-        !section_fits(h, h->names_off, 0, 1) || !section_fits(h, h->pixels_off, 0, 1))
+        !section_fits(h, h->names_off, 0, 1) || !section_fits(h, h->pixels_off, 0, 1) ||
+        !section_fits(h, h->exports_off, h->export_count, sizeof(gd_export_value)) ||
+        h->pixels_off < h->names_off)
         return fail("%s has a section past its end", "the scene file");
 
     const uint8_t *base = (const uint8_t *)h;
@@ -223,6 +199,9 @@ static bool validate(const gd_scene_header *h, size_t size)
             (gr[i].vram_offset & ((1u << h->vram_step_shift) - 1)) != 0)
             return fail("%s has a bad graphic", "the scene");
     }
+    const char *message;
+    if (!gd__scripts_validate(h, &message))
+        return fail("%s", message);
     return true;
 }
 
@@ -279,6 +258,7 @@ bool gd_scene_change(const char *res_path)
     }
 
     // From here on the new scene replaces the old one.
+    gd__scripts_unload();
     free(scene_data);
     scene_data = data;
     header = h;
@@ -299,21 +279,7 @@ bool gd_scene_change(const char *res_path)
                 (uint8_t *)SPRITE_GFX + g->vram_offset, g->shape_w * g->shape_h);
     }
 
-    const gd_node_desc *descs = (const gd_node_desc *)(data + h->nodes_off);
-    const char *names = (const char *)(data + h->names_off);
-    node_count = h->node_count;
-    for (int i = 0; i < node_count; i++)
-    {
-        const gd_node_desc *d = &descs[i];
-        gd_node *n = &node_pool[i];
-        n->local = (gd_transform){ d->a, d->b, d->c, d->d, d->tx, d->ty };
-        n->global = n->local;
-        n->name = names + d->name;
-        n->parent = d->parent;
-        n->type = d->type;
-        n->flags = d->flags;
-        n->visible_in_tree = true;
-    }
+    gd__load_nodes(h);
 
     for (int i = 0; i < h->sprite_count; i++)
     {
@@ -321,116 +287,16 @@ bool gd_scene_change(const char *res_path)
         sprite_state[i].timer = 0;
         sprite_state[i].playing = sprite_descs[i].flags & GD_SPRITE_PLAYING;
     }
+
+    if (!gd__scripts_load(h))
+    {
+        // Leave a scene with no nodes rather than one with half its scripts.
+        gd__node_count = 0;
+        header = NULL;
+        return fail("not enough RAM for the scripts in %s", path);
+    }
+    gd__scripts_ready();
     return true;
-}
-
-// ---------------------------------------------------------------------------
-// The tree
-
-// Godot places a 2D node relative to its parent only when the parent is 2D
-// too; a plain Node starts the chain again. The same goes for visibility.
-static void update_globals(void)
-{
-    for (int i = 0; i < node_count; i++)
-    {
-        gd_node *n = &node_pool[i];
-        if (!(n->flags & GD_NODE_CANVAS_ITEM))
-        {
-            n->global = identity;
-            n->visible_in_tree = true;
-            continue;
-        }
-        const gd_node *p = NULL;
-        if (n->parent != GD_NO_PARENT && (node_pool[n->parent].flags & GD_NODE_CANVAS_ITEM))
-            p = &node_pool[n->parent];
-
-        n->global = p ? transform_mul(&p->global, &n->local) : n->local;
-        n->visible_in_tree = (n->flags & GD_NODE_VISIBLE) && (p == NULL || p->visible_in_tree);
-    }
-}
-
-static inline bool valid(int node)
-{
-    return node >= 0 && node < node_count;
-}
-
-int gd_scene_node_count(void)
-{
-    return node_count;
-}
-
-int gd_scene_find_node(const char *name)
-{
-    for (int i = 0; i < node_count; i++)
-    {
-        if (strcmp(node_pool[i].name, name) == 0)
-            return i;
-    }
-    return -1;
-}
-
-const char *gd_node_name(int node)
-{
-    return valid(node) ? node_pool[node].name : "";
-}
-
-int gd_node_parent(int node)
-{
-    if (!valid(node) || node_pool[node].parent == GD_NO_PARENT)
-        return -1;
-    return node_pool[node].parent;
-}
-
-gd_transform gd_node_get_transform(int node)
-{
-    return valid(node) ? node_pool[node].local : identity;
-}
-
-void gd_node_set_transform(int node, gd_transform t)
-{
-    if (valid(node))
-        node_pool[node].local = t;
-}
-
-void gd_node_get_position(int node, fx32 *x, fx32 *y)
-{
-    gd_transform t = gd_node_get_transform(node);
-    *x = t.o_x;
-    *y = t.o_y;
-}
-
-void gd_node_set_position(int node, fx32 x, fx32 y)
-{
-    if (valid(node))
-    {
-        node_pool[node].local.o_x = x;
-        node_pool[node].local.o_y = y;
-    }
-}
-
-gd_transform gd_node_get_global_transform(int node)
-{
-    return valid(node) ? node_pool[node].global : identity;
-}
-
-bool gd_node_is_visible(int node)
-{
-    return valid(node) && (node_pool[node].flags & GD_NODE_VISIBLE);
-}
-
-void gd_node_set_visible(int node, bool visible)
-{
-    if (!valid(node))
-        return;
-    if (visible)
-        node_pool[node].flags |= GD_NODE_VISIBLE;
-    else
-        node_pool[node].flags &= ~GD_NODE_VISIBLE;
-}
-
-bool gd_node_is_visible_in_tree(int node)
-{
-    return valid(node) && node_pool[node].visible_in_tree;
 }
 
 // ---------------------------------------------------------------------------
@@ -485,7 +351,7 @@ static void advance(int i)
 static void draw_sprite(int i, int slot)
 {
     const gd_sprite_desc *d = &sprite_descs[i];
-    const gd_node *n = &node_pool[d->node];
+    const gd_node *n = &gd__nodes[d->node];
     const gd_frame *f = &frames[d->first_frame + sprite_state[i].frame];
     const gd_graphic *g = &graphics[f->graphic];
     const void *gfx = (const uint8_t *)SPRITE_GFX + g->vram_offset;
@@ -591,7 +457,7 @@ void gd_scene_update(void)
     if (header == NULL)
         return;
 
-    update_globals();
+    gd__update_globals();
     affine_count = 0;
 
     for (int i = 0; i < header->sprite_count; i++)

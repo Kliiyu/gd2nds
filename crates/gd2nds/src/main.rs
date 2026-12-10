@@ -285,6 +285,23 @@ fn run_dump_scene(project_dir: &Path) -> ExitCode {
         );
     }
 
+    let scripted: Vec<_> = scene.nodes.iter().filter(|n| n.script.is_some()).collect();
+    if !scripted.is_empty() {
+        println!("\nScripts:");
+        for node in scripted {
+            println!("  {:<16}{}", node.path, node.script.as_ref().unwrap().res);
+        }
+    }
+    if !scene.connections.is_empty() {
+        println!("\nConnections:");
+        for c in &scene.connections {
+            println!(
+                "  {}.{} -> {}.{}()",
+                scene.nodes[c.from].name, c.signal, scene.nodes[c.to].name, c.method
+            );
+        }
+    }
+
     println!(
         "\nGraphics ({} palette colours, {} KB of sprite VRAM in {} bank(s), {}-byte steps):",
         plan.palette.colors().len() - 1,

@@ -671,9 +671,13 @@ impl Lexer {
                 Some(c) if is_ident_start(c) => path.push_str(&self.word()),
                 _ => return self.error(pos, format!("expected a node path after '{sigil}'")),
             }
-            let next_starts_segment = self
-                .peek_at(1)
-                .is_some_and(|c| is_ident_char(c) || matches!(c, '.' | '%' | '"' | '\''));
+            // `$A/2` and `$A/.5` divide: a segment starts with a name,
+            // `..`, `%` or a quote, never a digit or a lone '.'.
+            let next_starts_segment = match self.peek_at(1) {
+                Some('.') => self.peek_at(2) == Some('.'),
+                Some(c) => is_ident_start(c) || matches!(c, '%' | '"' | '\''),
+                None => false,
+            };
             if self.peek() == Some('/') && next_starts_segment {
                 path.push('/');
                 self.bump();
@@ -697,6 +701,9 @@ impl Lexer {
             let mut digits = String::new();
             while let Some(c) = self.peek() {
                 if c == '_' {
+                    if self.peek_at(1) == Some('_') {
+                        return self.error(self.pos(), "a number can't have two '_' in a row");
+                    }
                     self.bump();
                 } else if c.is_digit(radix) {
                     digits.push(c);
@@ -709,7 +716,7 @@ impl Lexer {
                 return self.error(pos, "expected digits after the number prefix");
             }
             return match u64::from_str_radix(&digits, radix) {
-                Ok(n) => Ok(Tok::Int(n as i64)),
+                Ok(n) => self.int_literal(pos, n),
                 Err(_) => self.error(pos, "this number is too large"),
             };
         }
@@ -767,12 +774,22 @@ impl Lexer {
                 .map(Tok::Float)
                 .or_else(|_| self.error(pos, "this number can't be read"))
         } else {
-            // Up to 2^64 - 1 is read, so `-9223372036854775808` works; the
-            // type checker reports anything that doesn't fit in an int.
-            text.parse::<u64>()
-                .map(|n| Tok::Int(n as i64))
-                .or_else(|_| self.error(pos, "this number is too large"))
+            match text.parse::<u64>() {
+                Ok(n) => self.int_literal(pos, n),
+                Err(_) => self.error(pos, "this number is too large"),
+            }
         }
+    }
+
+    /// An int token. Up to 2^63 is read, so `-9223372036854775808` works
+    /// (2^63 becomes `i64::MIN`, which negates to itself); anything larger
+    /// is an error rather than wrapping to a negative value. The type
+    /// checker reports anything that doesn't fit in a DS int.
+    fn int_literal(&self, pos: Pos, n: u64) -> Result<Tok, Diagnostic> {
+        if n > 1 << 63 {
+            return self.error(pos, "this number is too large");
+        }
+        Ok(Tok::Int(n as i64))
     }
 
     /// A string literal starting at the quote. Handles `"""` and `'''`
@@ -828,6 +845,9 @@ impl Lexer {
                     'v' => s.push('\u{b}'),
                     '"' | '\'' | '\\' => s.push(e),
                     '\n' => {} // an escaped newline joins the lines
+                    '\r' if self.peek() == Some('\n') => {
+                        self.bump(); // the same, with CRLF line endings
+                    }
                     'u' | 'U' => {
                         let len = if e == 'u' { 4 } else { 6 };
                         let mut hex = String::new();
@@ -1098,5 +1118,30 @@ mod tests {
         );
         // The most negative 64-bit int, written out.
         assert_eq!(toks("9223372036854775808")[0], Tok::Int(i64::MIN));
+    }
+
+    #[test]
+    fn review_fixes() {
+        // Division right after a path, with no spaces.
+        assert_eq!(
+            toks("$A/2")[..3],
+            [Tok::GetNode("A".into()), Tok::Slash, Tok::Int(2)]
+        );
+        assert_eq!(
+            toks("$A/.5")[..3],
+            [Tok::GetNode("A".into()), Tok::Slash, Tok::Float(0.5)]
+        );
+        assert_eq!(toks("$A/../B")[0], Tok::GetNode("A/../B".into()));
+        // A backslash continuation in a string with CRLF line endings.
+        assert_eq!(toks("\"a\\\r\nb\"")[0], Tok::Str("ab".into()));
+        // Literals past 2^63 are errors, not negative numbers.
+        assert!(lex("9223372036854775809").is_err());
+        assert!(lex("18446744073709551615").is_err());
+        assert!(lex("0xFFFFFFFFFFFFFFFF").is_err());
+        assert_eq!(toks("0x8000000000000000")[0], Tok::Int(i64::MIN));
+        // Repeated '_' in hex and binary, as in decimal.
+        assert!(lex("0x1__0").is_err());
+        assert!(lex("0b1__0").is_err());
+        assert_eq!(toks("0x1_0")[0], Tok::Int(16));
     }
 }

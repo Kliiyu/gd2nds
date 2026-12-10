@@ -1650,6 +1650,11 @@ impl Checker {
                 let Type::Object(class) = self.resolve_type(ctx.class, ty)? else {
                     return not_on_ds(ty.pos, format!("'is {}'", ty.name));
                 };
+                if let ObjType::Native(n) = &class {
+                    if bindings::is_type(n).is_none() {
+                        return not_on_ds(ty.pos, format!("'is {n}'"));
+                    }
+                }
                 let is = TExpr {
                     kind: TExprKind::Is {
                         value: Box::new(v),

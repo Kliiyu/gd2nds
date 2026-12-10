@@ -73,6 +73,20 @@ pub const METHODS: &[MethodBinding] = &[
     },
 ];
 
+/// Godot classes the runtime can test with `is`, and the C test for
+/// each, which takes a node.
+pub const IS_TYPES: &[(&str, &str)] = &[
+    ("Node", "gd_node_is_node"),
+    ("CanvasItem", "gd_node_is_canvas_item"),
+    ("Node2D", "gd_node_is_node2d"),
+    ("Sprite2D", "gd_node_is_sprite2d"),
+    ("AnimatedSprite2D", "gd_node_is_animated_sprite2d"),
+];
+
+pub fn is_type(class: &str) -> Option<&'static str> {
+    IS_TYPES.iter().find(|(n, _)| *n == class).map(|(_, c)| *c)
+}
+
 /// Engine callbacks a script can override, and when the runtime calls them.
 pub const CALLBACKS: &[&str] = &["_ready", "_process", "_physics_process"];
 

@@ -41,6 +41,7 @@ const TEMPLATE_FILES: &[EmbeddedFile] = &[
     embed!("runtime/src/math.c", "runtime/src/math.c"),
     embed!("runtime/src/scene.c", "runtime/src/scene.c"),
     embed!("runtime/src/script.c", "runtime/src/script.c"),
+    embed!("runtime/src/tree.c", "runtime/src/tree.c"),
 ];
 
 const MAKEFILE_TEMPLATE: &str = include_str!(concat!(

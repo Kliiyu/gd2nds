@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 //
 // Host test for runtime/src/script.c: script instances, exported values,
-// _ready order, get_node() and print(). It stands in for scene.c with a
-// small node pool. crates/gd2nds/tests/runtime.rs builds and runs it and
-// checks what it prints.
+// _ready order, get_node() and print(), on a small hand-made scene.
+// crates/gd2nds/tests/runtime.rs builds and runs it and checks what it
+// prints.
 
 #include <stdio.h>
 #include <string.h>
@@ -22,55 +22,7 @@ static void same(const char *what, long got, long want)
     }
 }
 
-// --- What script.c needs from scene.c -------------------------------------
-
-gd_node gd__nodes[GD_MAX_NODES];
-int gd__node_count;
-
 static const gd_transform identity = { FX_ONE, 0, 0, FX_ONE, 0, 0 };
-
-gd_transform gd__global_transform(int node)
-{
-    gd_transform t = gd__nodes[node].local;
-    for (int p = gd__nodes[node].parent; p != GD_NO_PARENT; p = gd__nodes[p].parent)
-        t.o_x += gd__nodes[p].local.o_x, t.o_y += gd__nodes[p].local.o_y;
-    return t;
-}
-
-int gd_node_parent(int node)
-{
-    return gd__valid(node) && gd__nodes[node].parent != GD_NO_PARENT ? gd__nodes[node].parent
-                                                                     : -1;
-}
-
-const char *gd_node_name(int node)
-{
-    return gd__valid(node) ? gd__nodes[node].name : "";
-}
-
-gd_transform gd_node_get_transform(int node)
-{
-    return gd__valid(node) ? gd__nodes[node].local : identity;
-}
-
-void gd_node_set_position(int node, fx32 x, fx32 y)
-{
-    gd__nodes[node].local.o_x = x;
-    gd__nodes[node].local.o_y = y;
-}
-
-bool gd_node_is_visible(int node)
-{
-    return gd__nodes[node].flags & GD_NODE_VISIBLE;
-}
-
-void gd_node_set_visible(int node, bool v)
-{
-    if (v)
-        gd__nodes[node].flags |= GD_NODE_VISIBLE;
-    else
-        gd__nodes[node].flags &= ~GD_NODE_VISIBLE;
-}
 
 // --- Two script classes, as gd2nds would generate them --------------------
 

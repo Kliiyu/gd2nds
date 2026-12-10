@@ -84,7 +84,6 @@ pub struct ExportValue {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[allow(dead_code)] // The script compiler fills these in, in a later step.
 pub enum Value {
     Bool(bool),
     Int(i32),

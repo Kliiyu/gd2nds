@@ -1,10 +1,11 @@
 //! main.rs
 //! gd2nds: compile a Godot 4 project into a Nintendo DS ROM.
 //!
-//! Milestone 2 reads `project.godot` and every scene, converts their
-//! sprites to DS graphics, plans sprite VRAM, packs each scene into an
-//! LZ77-compressed file for NitroFS, writes a BlocksDS build directory with
-//! the C runtime, and runs `make` to produce a `.nds` file.
+//! It reads `project.godot` and every scene, compiles the project's
+//! GDScript to C, converts sprites to DS graphics, plans sprite VRAM, packs
+//! each scene into an LZ77-compressed file for NitroFS, writes a BlocksDS
+//! build directory with the C runtime, and runs `make` to produce a `.nds`
+//! file.
 
 mod emit;
 mod gfx;
@@ -14,6 +15,7 @@ mod project;
 mod resource;
 mod scene;
 mod scene_bin;
+mod scripts;
 mod sprites;
 mod transform;
 mod variant;
@@ -21,10 +23,13 @@ mod vram;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
+use std::rc::Rc;
 
 use emit::PackedScene;
+use input_map::InputMap;
 use project::{ProjectConfig, TARGET_GODOT_VERSION};
 use scene::Scene;
+use scene_bin::SceneScripts;
 use sprites::SpritePlan;
 use vram::VramPlan;
 
@@ -127,46 +132,45 @@ fn run_build(args: BuildArgs) -> ExitCode {
         None => eprintln!("warning: project.godot does not record a Godot version"),
     }
 
-    let (scenes, main_scene) = match compile_scenes(&args.project_dir, &config) {
-        Ok(compiled) => compiled,
-        Err(message) => {
-            eprintln!("error: {message}");
-            return ExitCode::FAILURE;
-        }
-    };
-    if main_scene.is_none() {
-        eprintln!("warning: the project has no main scene; the ROM will show nothing");
-    }
-
-    let build_dir = args
-        .out_dir
-        .unwrap_or_else(|| args.project_dir.join(".gd2nds").join("build"));
-    let input_map = match input_map::InputMap::from_project(&config) {
+    let input_map = match InputMap::from_project(&config) {
         Ok(map) => map,
         Err(message) => {
             eprintln!("error: {message}");
             return ExitCode::FAILURE;
         }
     };
-    // No script uses an action yet: compiling scripts comes next.
-    let used_actions: Vec<String> = Vec::new();
-    let input_header = match input_map.header(&used_actions, gd2nds_gdscript::emit_c::c_ident) {
-        Ok((header, warnings)) => {
-            for w in warnings {
-                eprintln!("warning: {w}");
+
+    let (scenes, main_scene, scripts) =
+        match compile_project(&args.project_dir, &config, &input_map) {
+            Ok(compiled) => compiled,
+            Err(messages) => {
+                for m in messages {
+                    eprintln!("error: {m}");
+                }
+                return ExitCode::FAILURE;
             }
-            header
-        }
-        Err(message) => {
-            eprintln!("error: {message}");
-            return ExitCode::FAILURE;
-        }
-    };
-    let scripts = vec![("gd2nds_input.h".to_string(), input_header)];
+        };
+    if main_scene.is_none() {
+        eprintln!("warning: the project has no main scene; the ROM will show nothing");
+    }
+    for w in &scripts.warnings {
+        eprintln!("warning: {w}");
+    }
+    let mut script_files = scripts.files;
+    if !script_files.iter().any(|(p, _)| p == "gd2nds_input.h") {
+        let (header, _) = input_map
+            .header(&[], gd2nds_gdscript::emit_c::c_ident)
+            .expect("no actions to look up");
+        script_files.push(("gd2nds_input.h".to_string(), header));
+    }
+
+    let build_dir = args
+        .out_dir
+        .unwrap_or_else(|| args.project_dir.join(".gd2nds").join("build"));
     let output = match emit::emit(
         &config,
         &scenes,
-        &scripts,
+        &script_files,
         main_scene.as_deref(),
         &build_dir,
     ) {
@@ -199,13 +203,13 @@ struct Compiled {
     data: Vec<u8>,
 }
 
-fn compile_scene(project_dir: &Path, path: &Path) -> Result<Compiled, String> {
-    let scene = Scene::load(project_dir, path).map_err(|e| e.to_string())?;
+/// Plan a loaded scene's sprites and VRAM, and pack it into a scene file.
+fn pack_scene(scene: Scene, scripts: &SceneScripts) -> Result<Compiled, String> {
+    let path = scene.path.clone();
     let plan = sprites::plan_sprites(&scene).map_err(|e| e.to_string())?;
     let vram = vram::plan(&plan.graphics, &plan.graphic_sources)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let scripts = scene_bin::SceneScripts::default();
-    let data = scene_bin::encode_compressed(&scene, &plan, &vram, &scripts)
+    let data = scene_bin::encode_compressed(&scene, &plan, &vram, scripts)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Compiled {
         scene,
@@ -215,47 +219,82 @@ fn compile_scene(project_dir: &Path, path: &Path) -> Result<Compiled, String> {
     })
 }
 
+/// One scene on its own, without its scripts, for `dump-scene`.
+fn compile_scene(project_dir: &Path, path: &Path) -> Result<Compiled, String> {
+    let scene = Scene::load(project_dir, path).map_err(|e| e.to_string())?;
+    pack_scene(scene, &SceneScripts::default())
+}
+
 /// Compile every scene in the project, so the game can change to any of
-/// them. A broken main scene stops the build; a broken other scene is left
-/// out with a warning, since the game may never load it.
-/// Returns the scenes and the main scene's path inside the project.
-fn compile_scenes(
+/// them, and every script. A broken main scene or script stops the build;
+/// a broken other scene is left out with a warning, since the game may
+/// never load it. Returns the scenes, the main scene's path inside the
+/// project, and the compiled scripts; or the errors.
+fn compile_project(
     project_dir: &Path,
     config: &ProjectConfig,
-) -> Result<(Vec<PackedScene>, Option<String>), String> {
-    let main_path = scene::main_scene_path(project_dir, config)?;
+    input_map: &InputMap,
+) -> Result<(Vec<PackedScene>, Option<String>, scripts::CompiledScripts), Vec<String>> {
+    let main_path = scene::main_scene_path(project_dir, config).map_err(|e| vec![e])?;
     let mut files = scene::scene_files(project_dir);
     if let Some(main) = &main_path {
         if !main.is_file() {
-            return Err(format!(
+            return Err(vec![format!(
                 "run/main_scene points to {}, which does not exist",
                 main.display()
-            ));
+            )]);
         }
         if !files.contains(main) {
             files.push(main.clone());
         }
     }
 
-    let mut scenes = Vec::new();
+    let skip = |rel_path: &str, message: String| {
+        eprintln!(
+            "warning: {message}\nwarning: res://{rel_path} is left out of the ROM; \
+             changing to it on the DS will fail"
+        )
+    };
+
+    // Load the scenes first: scripts are typed from the scenes they are in.
+    let mut loaded = Vec::new();
     for path in &files {
         let rel_path = scene::project_rel_path(project_dir, path)
-            .ok_or_else(|| format!("{} is outside the project", path.display()))?;
-        match compile_scene(project_dir, path) {
+            .ok_or_else(|| vec![format!("{} is outside the project", path.display())])?;
+        match Scene::load(project_dir, path) {
+            Ok(scene) => loaded.push((rel_path, Rc::new(scene))),
+            Err(e) if Some(path) == main_path.as_ref() => return Err(vec![e.to_string()]),
+            Err(e) => skip(&rel_path, e.to_string()),
+        }
+    }
+
+    let with_res: Vec<(String, Rc<Scene>)> = loaded
+        .iter()
+        .map(|(rel, s)| (format!("res://{rel}"), Rc::clone(s)))
+        .collect();
+    let compiled_scripts = scripts::compile(project_dir, &with_res, input_map)?;
+    drop(with_res);
+
+    let mut scenes = Vec::new();
+    for (rel_path, scene) in loaded {
+        let is_main = main_path.as_ref() == Some(&scene.path);
+        let scene = Rc::try_unwrap(scene).expect("the script compiler is done with the scene");
+        let packed = compiled_scripts
+            .for_scene(&scene)
+            .map_err(|e| format!("res://{rel_path}: {e}"))
+            .and_then(|s| pack_scene(scene, &s));
+        match packed {
             Ok(compiled) => scenes.push(PackedScene {
                 rel_path,
                 data: compiled.data,
             }),
-            Err(message) if Some(path) == main_path.as_ref() => return Err(message),
-            Err(message) => eprintln!(
-                "warning: {message}\nwarning: res://{rel_path} is left out of the ROM; \
-                 changing to it on the DS will fail"
-            ),
+            Err(message) if is_main => return Err(vec![message]),
+            Err(message) => skip(&rel_path, message),
         }
     }
 
     let main_rel = main_path.and_then(|p| scene::project_rel_path(project_dir, &p));
-    Ok((scenes, main_rel))
+    Ok((scenes, main_rel, compiled_scripts))
 }
 
 /// Print the main scene's node tree, sprites, VRAM plan and scene file,

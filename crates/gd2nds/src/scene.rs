@@ -443,8 +443,6 @@ impl Scene {
     /// it: names separated by `/`, `..` for the parent, `.` for the node
     /// itself, and `%Name` for a node marked "Access as Unique Name".
     /// Absolute paths (`/root/...`) can't be resolved inside one scene.
-    // Used by the script compiler, which arrives in a later step.
-    #[allow(dead_code)]
     pub fn get_node(&self, from: usize, path: &str) -> Option<usize> {
         if path.starts_with('/') {
             return None;
@@ -472,8 +470,6 @@ impl Scene {
     }
 
     /// Indices of the nodes that have `script` attached, by its res:// path.
-    // Used by the script compiler, which arrives in a later step.
-    #[allow(dead_code)]
     pub fn nodes_with_script<'a>(&'a self, res: &'a str) -> impl Iterator<Item = usize> + 'a {
         self.nodes
             .iter()

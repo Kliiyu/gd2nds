@@ -300,6 +300,38 @@ fn classes_and_inheritance() {
 }
 
 #[test]
+fn names_clash_with_base_script_methods() {
+    let base = "class_name Base extends Node2D\nvar hp := 1\nfunc heal() -> void:\n\tpass\n";
+    for child in [
+        "extends Base\nvar heal := 2\n",
+        "extends Base\nconst heal = 2\n",
+        "extends Base\nsignal heal\n",
+        "extends Base\nenum { heal }\n",
+        "extends Base\nfunc hp() -> void:\n\tpass\n",
+    ] {
+        let err = check(vec![
+            script("res://base.gd", base),
+            script("res://c.gd", child),
+        ])
+        .unwrap_err();
+        assert!(
+            err[0]
+                .diagnostic
+                .message
+                .contains("already declared in res://base.gd"),
+            "{child}: {}",
+            err[0]
+        );
+    }
+    // Overriding a method is still fine.
+    check(vec![
+        script("res://base.gd", base),
+        script("res://c.gd", "extends Base\nfunc heal() -> void:\n\tpass\n"),
+    ])
+    .unwrap();
+}
+
+#[test]
 fn engine_callbacks_must_match() {
     let e = fails("extends Node2D\nfunc _process(delta: int) -> void:\n\tpass\n");
     assert!(

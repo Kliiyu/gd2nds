@@ -48,4 +48,7 @@ bool gd__scripts_load(const gd_scene_header *h);
 // Run @onready initializers and _ready(), children before parents.
 void gd__scripts_ready(void);
 
+// The buttons held this frame, as libnds's KEY_* bits.
+void gd__input_update(uint32_t keys_held);
+
 #endif // GDDS_INTERNAL_H

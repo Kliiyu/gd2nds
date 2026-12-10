@@ -68,3 +68,11 @@ fn script_instances_and_print() {
         "{out}"
     );
 }
+
+#[test]
+fn input_actions() {
+    run_c_test(
+        "input",
+        &["src/math.c", "src/input.c", "tests/input_test.c"],
+    );
+}

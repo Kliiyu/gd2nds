@@ -50,3 +50,31 @@ input/run="R"
 keys show up under Project Settings (with "Advanced Settings" on), so there is
 one file to edit and nothing extra to keep next to the project. A separate
 `gd2nds.toml` can still be added later if settings outgrow this.
+
+### Input actions become DS button masks
+
+`Input.is_action_pressed("jump")` and friends compile to a test on a mask
+of DS buttons, written to the generated `gd2nds_input.h`. An action's
+buttons come from, in order:
+
+1. `input/<action>="A, B"` in the `[gd2nds]` section (button names: A, B, X,
+   Y, L, R, START, SELECT, UP, DOWN, LEFT, RIGHT; join several with `,` or
+   `+`). This replaces everything else for that action.
+2. The action's events in Project Settings > Input Map:
+   - keyboard: arrows and WASD are the D-pad, Space/J/X are A, K/Z are B,
+     I is X, U is Y, Q and Shift are L, E and Ctrl are R, Enter is START,
+     Escape and Backspace are SELECT;
+   - gamepad buttons by position, so Godot's bottom button (Xbox A) is the
+     DS's B and its right button is the DS's A; shoulders are L and R;
+   - the left stick is the D-pad, and the triggers are L and R.
+3. Godot's built-in `ui_*` actions keep working without setup: the D-pad
+   for directions, A for `ui_accept`, B for `ui_cancel`, Y for `ui_select`,
+   L and R for page up and down, START for `ui_menu`.
+
+A script that names an action the project does not define is a compile
+error. An action with no DS button is a warning, since it can never fire.
+
+*Why:* most projects already have an input map built for keyboard and
+gamepad, and following the gamepad by button position matches what players
+expect from Nintendo hardware. The `[gd2nds]` overrides cover the rest
+without touching the Godot input map.

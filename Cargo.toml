@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/gd2nds"]
+members = ["crates/gd2nds", "crates/gd2nds-gdscript"]
 
 [workspace.package]
 version = "0.1.0"

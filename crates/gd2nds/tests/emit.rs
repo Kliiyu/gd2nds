@@ -26,6 +26,8 @@ fn emit_only_writes_a_blocksds_build_dir() {
         "source/gd2nds_project.h",
         "runtime/include/gdds/gdds.h",
         "runtime/src/gdds.c",
+        "runtime/src/script.c",
+        "scripts/gd2nds_scripts.c",
     ] {
         assert!(out.join(file).is_file(), "missing {file}");
     }

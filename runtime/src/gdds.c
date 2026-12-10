@@ -21,11 +21,13 @@ void gdds_init(void)
 
 void gdds_frame_begin(void)
 {
-    swiWaitForVBlank();
     scanKeys();
 }
 
 void gdds_frame_end(void)
 {
+    // Sprites only change while the screen is not drawing, so copy the
+    // frame's sprites to OAM right as VBlank starts.
+    swiWaitForVBlank();
     oamUpdate(&oamMain);
 }

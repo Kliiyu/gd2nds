@@ -30,6 +30,12 @@ static inline bool gd__valid(int node)
 // parent * child: apply the child first, like Godot.
 gd_transform gd__transform_mul(const gd_transform *p, const gd_transform *c);
 
+// Fill the node pool from a scene file that has passed validation.
+void gd__load_nodes(const gd_scene_header *h);
+
+// Work out every node's global transform and visibility for drawing.
+void gd__update_globals(void);
+
 // The transform on screen now, worked out from the parents.
 gd_transform gd__global_transform(int node);
 

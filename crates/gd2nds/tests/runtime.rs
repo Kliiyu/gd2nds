@@ -51,7 +51,12 @@ fn fixed_point_math() {
 fn script_instances_and_print() {
     let Some(out) = run_c_test(
         "script",
-        &["src/math.c", "src/script.c", "tests/script_test.c"],
+        &[
+            "src/math.c",
+            "src/tree.c",
+            "src/script.c",
+            "tests/script_test.c",
+        ],
     ) else {
         return;
     };

@@ -1,0 +1,29 @@
+[gd_scene format=3 uid="uid://cf3atur3smain"]
+
+[ext_resource type="Script" uid="uid://c0rb1t3rsc4pt" path="res://orbiter.gd" id="1_orb"]
+[ext_resource type="Script" uid="uid://dbounc3rscr1p" path="res://bouncer.gd" id="2_bnc"]
+[ext_resource type="Script" uid="uid://br3p0rtscr1pt" path="res://report.gd" id="3_rep"]
+[ext_resource type="Texture2D" uid="uid://cq0rb1t3rs7xa" path="res://sprites/orb.png" id="4_orb"]
+[ext_resource type="Texture2D" uid="uid://b8fe4tba11pk2" path="res://sprites/ball.png" id="5_bal"]
+[ext_resource type="Texture2D" uid="uid://dc3ntr3d0tk5w" path="res://sprites/dot.png" id="6_dot"]
+
+[node name="Main" type="Node2D"]
+
+[node name="Centre" type="Sprite2D" parent="."]
+unique_name_in_owner = true
+position = Vector2(128, 96)
+texture = ExtResource("6_dot")
+
+[node name="Orbiter" type="Sprite2D" parent="."]
+texture = ExtResource("4_orb")
+script = ExtResource("1_orb")
+speed = 64.0
+
+[node name="Bouncer" type="Sprite2D" parent="."]
+position = Vector2(40, 30)
+texture = ExtResource("5_bal")
+script = ExtResource("2_bnc")
+speed = 90.0
+
+[node name="Report" type="Node2D" parent="."]
+script = ExtResource("3_rep")

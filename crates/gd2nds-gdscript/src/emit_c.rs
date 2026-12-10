@@ -399,6 +399,12 @@ impl Emitter<'_> {
                 zero(&v.ty)
             );
         }
+        // GDScript doesn't warn about an unused parameter or variable (an
+        // overridable `func velocity(_delta)` often has one), so keep C
+        // quiet about them too.
+        for i in 0..f.vars.len() {
+            let _ = writeln!(s, "    (void){};", var_name(f, i));
+        }
         if let Some(base) = call_base_first {
             let _ = writeln!(s, "    {base}(self_);");
         }
@@ -861,6 +867,16 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unused_parameters_and_variables_compile_cleanly() {
+        let out = emit_src(&[(
+            "res://a.gd",
+            "extends Node2D\nfunc f(_delta: float, unused: int) -> int:\n\tvar spare := 1\n\treturn 2\n",
+        )]);
+        // `compiles` uses -Wall -Wextra -Werror.
+        compiles(&out);
     }
 
     #[test]

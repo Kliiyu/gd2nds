@@ -37,7 +37,7 @@ pub fn build_runner(project: &str, out: &Path) -> Option<PathBuf> {
     cc.args(["-std=c99", "-Wall", "-Wextra", "-Werror", "-fwrapv"]);
     cc.arg("-I").arg(out.join("runtime/include"));
     cc.arg("-I").arg(out.join("scripts"));
-    for f in ["math.c", "tree.c", "script.c", "input.c"] {
+    for f in ["math.c", "tree.c", "script.c", "input.c", "camera.c"] {
         cc.arg(out.join("runtime/src").join(f));
     }
     for entry in std::fs::read_dir(out.join("scripts")).unwrap() {

@@ -21,6 +21,7 @@ static int ready_count;
 // Time for the next frame's delta: the DS draws 60 frames a second, and
 // 1/60 is not a whole number of 1/4096ths, so keep the remainder.
 static uint32_t time_remainder;
+fx32 gd__delta;
 
 // ---------------------------------------------------------------------------
 // Loading
@@ -157,6 +158,7 @@ bool gd__scripts_load(const gd_scene_header *h)
             stack[depth++] = i;
     }
     time_remainder = 0;
+    gd__delta = FX_ONE / 60;
     return true;
 }
 
@@ -179,6 +181,7 @@ void gd_scene_process(void)
     time_remainder += FX_ONE;
     fx32 delta = time_remainder / 60;
     time_remainder %= 60;
+    gd__delta = delta;
 
     for (int i = 0; i < gd__node_count; i++)
     {
@@ -282,8 +285,8 @@ bool gd_node_is_node2d(int node)
 {
     if (!gd__valid(node))
         return false;
-    uint8_t t = gd__nodes[node].type;
-    return t == GD_TYPE_NODE2D || t == GD_TYPE_SPRITE2D || t == GD_TYPE_ANIMATED_SPRITE2D;
+    // Every type but the plain node is a Node2D so far.
+    return gd__nodes[node].type != GD_TYPE_NODE;
 }
 
 bool gd_node_is_sprite2d(int node)
@@ -294,6 +297,16 @@ bool gd_node_is_sprite2d(int node)
 bool gd_node_is_animated_sprite2d(int node)
 {
     return gd__valid(node) && gd__nodes[node].type == GD_TYPE_ANIMATED_SPRITE2D;
+}
+
+bool gd_node_is_tile_map_layer(int node)
+{
+    return gd__valid(node) && gd__nodes[node].type == GD_TYPE_TILE_MAP_LAYER;
+}
+
+bool gd_node_is_camera2d(int node)
+{
+    return gd__valid(node) && gd__nodes[node].type == GD_TYPE_CAMERA2D;
 }
 
 gd_vector2 gd_node2d_get_position(int node)
@@ -353,6 +366,38 @@ bool gd_canvas_item_is_visible_in_tree(int node)
     return true;
 }
 
+int32_t gd_canvas_item_get_z_index(int node)
+{
+    return gd__valid(node) ? gd__nodes[node].z_index : 0;
+}
+
+void gd_canvas_item_set_z_index(int node, int32_t v)
+{
+    if (!gd__valid(node))
+        return;
+    if (v < -4096 || v > 4096)
+    {
+        printf("error: z_index %ld is not between -4096 and 4096\n", (long)v);
+        return;
+    }
+    gd__nodes[node].z_index = v;
+}
+
+bool gd_canvas_item_is_z_relative(int node)
+{
+    return gd__valid(node) && (gd__nodes[node].flags & GD_NODE_Z_RELATIVE);
+}
+
+void gd_canvas_item_set_z_relative(int node, bool v)
+{
+    if (!gd__valid(node))
+        return;
+    if (v)
+        gd__nodes[node].flags |= GD_NODE_Z_RELATIVE;
+    else
+        gd__nodes[node].flags &= ~GD_NODE_Z_RELATIVE;
+}
+
 // ---------------------------------------------------------------------------
 // print()
 
@@ -408,6 +453,8 @@ static const char *type_name(int node)
         case GD_TYPE_NODE2D: return "Node2D";
         case GD_TYPE_SPRITE2D: return "Sprite2D";
         case GD_TYPE_ANIMATED_SPRITE2D: return "AnimatedSprite2D";
+        case GD_TYPE_TILE_MAP_LAYER: return "TileMapLayer";
+        case GD_TYPE_CAMERA2D: return "Camera2D";
         default: return "Node";
     }
 }

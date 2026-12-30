@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //
-// The scene tree: loading scene files from NitroFS, the node pool, global
-// transforms, and drawing sprites with OAM.
+// Loading scene files from NitroFS, and drawing: sprites with OAM, and
+// tile layers with the main engine's backgrounds.
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,6 +29,7 @@ static const gd_scene_header *header;
 static const gd_sprite_desc *sprite_descs;
 static const gd_frame *frames;
 static const gd_graphic *graphics;
+static const gd_layer_desc *layer_descs;
 
 static gd_sprite_state sprite_state[GD_MAX_SPRITES];
 
@@ -53,10 +54,11 @@ static inline fx32 fx_mul(fx32 a, fx32 b)
     return (fx32)(((int64_t)a * b) >> FX_SHIFT);
 }
 
-// Round to the nearest whole pixel.
+// Round to the nearest whole pixel. Halves round down, as they do for GPUs
+// and so for Godot: a pixel is covered if its centre is on the left edge.
 static inline int fx_round(fx32 v)
 {
-    return (v + (FX_ONE / 2)) >> FX_SHIFT;
+    return (v + FX_ONE / 2 - 1) >> FX_SHIFT;
 }
 
 static inline bool is_translation(const gd_transform *t)
@@ -131,7 +133,7 @@ static uint8_t *read_file(const char *path, size_t *size)
 static bool section_fits(const gd_scene_header *h, uint32_t offset, uint32_t count,
                          uint32_t size)
 {
-    return offset <= h->total_size && count * size <= h->total_size - offset;
+    return offset <= h->total_size && (uint64_t)count * size <= h->total_size - offset;
 }
 
 // Check everything the runtime will index, so a bad file fails to load
@@ -148,7 +150,11 @@ static bool validate(const gd_scene_header *h, size_t size)
         return fail("%s has too many nodes (or none)", "the scene");
     if (h->sprite_count > GD_MAX_SPRITES)
         return fail("%s has more than 128 sprites", "the scene");
-    if (h->palette_count > 256)
+    if (h->layer_count > GD_MAX_LAYERS)
+        return fail("%s has more than 4 tile layers", "the scene");
+    if (h->camera_count > GD_MAX_CAMERAS)
+        return fail("%s has too many cameras", "the scene");
+    if (h->palette_count > 256 || h->bg_palette_count > 256)
         return fail("%s has more than 256 colours", "the scene");
     if (h->vram_step_shift < 5 || h->vram_step_shift > 8 || h->vram_banks < 1 ||
         h->vram_banks > 2)
@@ -160,7 +166,11 @@ static bool validate(const gd_scene_header *h, size_t size)
         !section_fits(h, h->palette_off, h->palette_count, 2) ||
         !section_fits(h, h->names_off, 0, 1) || !section_fits(h, h->pixels_off, 0, 1) ||
         !section_fits(h, h->exports_off, h->export_count, sizeof(gd_export_value)) ||
-        h->pixels_off < h->names_off)
+        h->pixels_off < h->names_off ||
+        !section_fits(h, h->layers_off, h->layer_count, sizeof(gd_layer_desc)) ||
+        !section_fits(h, h->cameras_off, h->camera_count, sizeof(gd_camera_desc)) ||
+        !section_fits(h, h->bg_palette_off, h->bg_palette_count, 2) ||
+        !section_fits(h, h->maps_off, 0, 1) || h->bg_tiles_off > h->maps_off)
         return fail("%s has a section past its end", "the scene file");
 
     const uint8_t *base = (const uint8_t *)h;
@@ -199,6 +209,23 @@ static bool validate(const gd_scene_header *h, size_t size)
             (gr[i].vram_offset & ((1u << h->vram_step_shift) - 1)) != 0)
             return fail("%s has a bad graphic", "the scene");
     }
+    const gd_layer_desc *layers = (const gd_layer_desc *)(base + h->layers_off);
+    for (int i = 0; i < h->layer_count; i++)
+    {
+        const gd_layer_desc *l = &layers[i];
+        if (l->node >= h->node_count || l->tile_base < 1 || l->tile_base > 7 ||
+            l->map_offset % 2 != 0 || l->map_offset > h->total_size - h->maps_off ||
+            !section_fits(h, h->maps_off + l->map_offset, (uint32_t)l->width * l->height, 2))
+            return fail("%s has a bad tile layer", "the scene");
+    }
+    if (h->maps_off - h->bg_tiles_off > GD_BG_TILES_MAX)
+        return fail("%s has too many tiles", "the scene");
+    const gd_camera_desc *cameras = (const gd_camera_desc *)(base + h->cameras_off);
+    for (int i = 0; i < h->camera_count; i++)
+    {
+        if (cameras[i].node >= h->node_count)
+            return fail("%s has a bad camera", "the scene");
+    }
     const char *message;
     if (!gd__scripts_validate(h, &message))
         return fail("%s", message);
@@ -222,6 +249,18 @@ static void setup_vram(const gd_scene_header *h)
     // This also hides every sprite from the previous scene.
     oamInit(&oamMain, mappings[h->vram_step_shift - 5], false);
 }
+
+#define BG_ACTIVE_MASK                                                                     \
+    (DISPLAY_BG0_ACTIVE | DISPLAY_BG1_ACTIVE | DISPLAY_BG2_ACTIVE | DISPLAY_BG3_ACTIVE)
+
+// What gd__backgrounds_commit() writes in the next VBlank. BG numbers go
+// to the layers by draw order, so any BG can show any layer's maps.
+static struct {
+    uint16_t control;
+    uint16_t scroll_x, scroll_y;
+} backgrounds[GD_MAX_LAYERS];
+static int background_count;
+static uint8_t map_dirty;       // a bit for each layer whose map changed
 
 bool gd_scene_change(const char *res_path)
 {
@@ -265,8 +304,11 @@ bool gd_scene_change(const char *res_path)
     sprite_descs = (const gd_sprite_desc *)(data + h->sprites_off);
     frames = (const gd_frame *)(data + h->frames_off);
     graphics = (const gd_graphic *)(data + h->graphics_off);
+    layer_descs = (const gd_layer_desc *)(data + h->layers_off);
 
     setup_vram(h);
+    // No backgrounds until the scene has been laid out.
+    REG_DISPCNT &= ~BG_ACTIVE_MASK;
 
     // DMA reads main RAM directly, past the CPU cache, so flush first.
     // Never memcpy into VRAM: it may write single bytes, which VRAM ignores.
@@ -279,7 +321,17 @@ bool gd_scene_change(const char *res_path)
                 (uint8_t *)SPRITE_GFX + g->vram_offset, g->shape_w * g->shape_h);
     }
 
+    // Entry 0 is Godot's clear colour, which shows behind everything.
+    dmaCopy(data + h->bg_palette_off, BG_PALETTE, h->bg_palette_count * 2);
+    if (h->maps_off > h->bg_tiles_off)
+        dmaCopy(data + h->bg_tiles_off, BG_TILE_RAM(GD_BG_TILES_START / 0x4000),
+                h->maps_off - h->bg_tiles_off);
+
     gd__load_nodes(h);
+    gd__layers_load(h);
+    gd__cameras_load(h);
+    gd__order_load(h);
+    map_dirty = 0;
 
     for (int i = 0; i < h->sprite_count; i++)
     {
@@ -292,6 +344,7 @@ bool gd_scene_change(const char *res_path)
     {
         // Leave a scene with no nodes rather than one with half its scripts.
         gd__node_count = 0;
+        gd__draw_count = 0;
         header = NULL;
         return fail("not enough RAM for the scripts in %s", path);
     }
@@ -348,7 +401,9 @@ static void advance(int i)
         st->playing = false;
 }
 
-static void draw_sprite(int i, int slot)
+// Put a sprite in an OAM slot, for a screen whose top-left corner is at
+// `camera` in the world. False if none of it is on screen.
+static bool draw_sprite(int i, int slot, int priority, gd_vector2 camera)
 {
     const gd_sprite_desc *d = &sprite_descs[i];
     const gd_node *n = &gd__nodes[d->node];
@@ -359,17 +414,15 @@ static void draw_sprite(int i, int slot)
     bool flip_h = d->flags & GD_SPRITE_FLIP_H;
     bool flip_v = d->flags & GD_SPRITE_FLIP_V;
     const gd_transform *t = &n->global;
+    fx32 o_x = t->o_x - camera.x, o_y = t->o_y - camera.y;
 
     if (!n->visible_in_tree)
-    {
-        oamClearSprite(&oamMain, slot);
-        return;
-    }
+        return false;
 
     if (is_translation(t))
     {
-        int x = fx_round(t->o_x) + f->dx;
-        int y = fx_round(t->o_y) + f->dy;
+        int x = fx_round(o_x) + f->dx;
+        int y = fx_round(o_y) + f->dy;
 
         // The hardware flips the whole OAM shape, not just the image, so a
         // padded image would jump sideways. Move the shape back by the padding.
@@ -379,11 +432,12 @@ static void draw_sprite(int i, int slot)
             y -= g->shape_h - g->height;
 
         // OAM y is 8 bits and wraps, so hide sprites that are fully off screen.
-        bool hide = x <= -g->shape_w || x >= GDDS_SCREEN_WIDTH ||
-                    y <= -g->shape_h || y >= GDDS_SCREEN_HEIGHT;
-        oamSet(&oamMain, slot, x, y, 0, 0, size, SpriteColorFormat_256Color, gfx, -1,
-               false, hide, flip_h, flip_v, false);
-        return;
+        if (x <= -g->shape_w || x >= GDDS_SCREEN_WIDTH || y <= -g->shape_h ||
+            y >= GDDS_SCREEN_HEIGHT)
+            return false;
+        oamSet(&oamMain, slot, x, y, priority, 0, size, SpriteColorFormat_256Color, gfx, -1,
+               false, false, flip_h, flip_v, false);
+        return true;
     }
 
     // Rotated, scaled or skewed: an affine sprite in a double-size box,
@@ -396,23 +450,19 @@ static void draw_sprite(int i, int slot)
     // Where the shape's centre sits, relative to the node.
     fx32 lx = (fx32)(flip_h ? f->dx + g->width - sw / 2 : f->dx + sw / 2) << FX_SHIFT;
     fx32 ly = (fx32)(flip_v ? f->dy + g->height - sh / 2 : f->dy + sh / 2) << FX_SHIFT;
-    fx32 cx = fx_mul(t->x_x, lx) + fx_mul(t->y_x, ly) + t->o_x;
-    fx32 cy = fx_mul(t->x_y, lx) + fx_mul(t->y_y, ly) + t->o_y;
+    fx32 cx = fx_mul(t->x_x, lx) + fx_mul(t->y_x, ly) + o_x;
+    fx32 cy = fx_mul(t->x_y, lx) + fx_mul(t->y_y, ly) + o_y;
 
     // The linear part, with the flips folded in, then its inverse in 8.8.
     fx32 ax = flip_h ? -t->x_x : t->x_x, ay = flip_h ? -t->x_y : t->x_y;
     fx32 bx = flip_v ? -t->y_x : t->y_x, by = flip_v ? -t->y_y : t->y_y;
     int64_t det = ((int64_t)ax * by - (int64_t)bx * ay) >> FX_SHIFT;
     if (det == 0)
-    {
-        oamClearSprite(&oamMain, slot);
-        return;
-    }
+        return false;
     int16_t pa = clamp16((int64_t)by * 256 / det);
     int16_t pb = clamp16(-(int64_t)bx * 256 / det);
     int16_t pc = clamp16(-(int64_t)ay * 256 / det);
     int16_t pd = clamp16((int64_t)ax * 256 / det);
-    int matrix = affine_slot(pa, pb, pc, pd);
 
     // Godot samples each screen pixel at its centre; the DS samples at its
     // top-left corner, measured from a box centre on whole pixels. So the
@@ -441,15 +491,59 @@ static void draw_sprite(int i, int slot)
         }
     }
 
-    bool hide = matrix < 0 || x <= -2 * sw || x >= GDDS_SCREEN_WIDTH ||
-                y <= -2 * sh || y >= GDDS_SCREEN_HEIGHT;
-    if (hide)
-    {
-        oamClearSprite(&oamMain, slot);
-        return;
-    }
-    oamSet(&oamMain, slot, x, y, 0, 0, size, SpriteColorFormat_256Color, gfx, matrix,
+    if (x <= -2 * sw || x >= GDDS_SCREEN_WIDTH || y <= -2 * sh || y >= GDDS_SCREEN_HEIGHT)
+        return false;
+    // Only sprites on screen take one of the 32 matrices.
+    int matrix = affine_slot(pa, pb, pc, pd);
+    if (matrix < 0)
+        return false;
+    oamSet(&oamMain, slot, x, y, priority, 0, size, SpriteColorFormat_256Color, gfx, matrix,
            true, false, false, false, false);
+    return true;
+}
+
+static void draw_layer(int i, gd_priorities *priorities, gd_vector2 camera)
+{
+    const gd_layer_desc *d = &layer_descs[i];
+    const gd_node *n = &gd__nodes[d->node];
+    if (!n->visible_in_tree)
+        return;
+
+    int x = fx_round(n->global.o_x - camera.x);
+    int y = fx_round(n->global.o_y - camera.y);
+    if (gd__layer_stream(i, x, y))
+        map_dirty |= 1 << i;
+
+    int bg = priorities->layers;
+    int priority = gd__layer_priority(priorities);
+    // Each 64x32 map takes two of the 2 KB map slots.
+    backgrounds[bg].control = BG_64x32 | BG_MAP_BASE(i * 2) | BG_TILE_BASE(d->tile_base) |
+                              BG_PRIORITY(priority) |
+                              ((d->flags & GD_LAYER_256_COLORS) ? BG_COLOR_256 : BG_COLOR_16);
+    backgrounds[bg].scroll_x = -x & 511;
+    backgrounds[bg].scroll_y = -y & 255;
+}
+
+void gd__backgrounds_commit(void)
+{
+    for (int i = 0; i < GD_MAX_LAYERS; i++)
+    {
+        if (!(map_dirty & (1 << i)))
+            continue;
+        DC_FlushRange(gd__screen_maps[i], sizeof(gd__screen_maps[i]));
+        dmaCopy(gd__screen_maps[i], BG_MAP_RAM(i * 2), sizeof(gd__screen_maps[i]));
+    }
+    map_dirty = 0;
+
+    for (int bg = 0; bg < background_count; bg++)
+    {
+        BGCTRL[bg] = backgrounds[bg].control;
+        BG_OFFSET[bg].x = backgrounds[bg].scroll_x;
+        BG_OFFSET[bg].y = backgrounds[bg].scroll_y;
+    }
+    // BG0 to BG3's bits are next to each other.
+    REG_DISPCNT = (REG_DISPCNT & ~BG_ACTIVE_MASK) |
+                  (((1 << background_count) - 1) * DISPLAY_BG0_ACTIVE);
 }
 
 void gd_scene_update(void)
@@ -458,12 +552,39 @@ void gd_scene_update(void)
         return;
 
     gd__update_globals();
+    gd__camera_update();
+    gd_vector2 camera = gd__camera_origin();
     affine_count = 0;
 
     for (int i = 0; i < header->sprite_count; i++)
-    {
         advance(i);
-        // On the DS a lower OAM slot draws on top; in Godot a later node does.
-        draw_sprite(i, header->sprite_count - 1 - i);
+
+    // Front to back: the DS draws lower OAM slots and BG numbers on top.
+    gd__order_sort();
+    gd_priorities priorities = { 0 };
+    int slot = 0;
+    for (int i = 0; i < gd__draw_count; i++)
+    {
+        const gd_draw_item *item = &gd__draw_items[i];
+        if (item->is_layer)
+        {
+            draw_layer(item->index, &priorities, camera);
+            continue;
+        }
+        // Sprites off screen must not use up a priority.
+        gd_priorities next = priorities;
+        int priority = gd__sprite_priority(&next);
+        if (draw_sprite(item->index, slot, priority, camera))
+        {
+            priorities = next;
+            slot++;
+        }
     }
+    background_count = priorities.layers;
+
+    // Hide the slots the last frame used and this one does not.
+    static int used_slots;
+    for (int i = slot; i < used_slots; i++)
+        oamClearSprite(&oamMain, i);
+    used_slots = slot;
 }

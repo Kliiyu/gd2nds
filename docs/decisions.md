@@ -78,3 +78,63 @@ error. An action with no DS button is a warning, since it can never fire.
 gamepad, and following the gamepad by button position matches what players
 expect from Nintendo hardware. The `[gd2nds]` overrides cover the rest
 without touching the Godot input map.
+
+## Milestone 4
+
+### Tiles are cut into 8x8 blocks after painting
+
+gd2nds paints each tile layer the way Godot draws it, cuts the result into
+8x8 blocks, and keeps each different block once. Mirrored blocks share
+graphics, since the DS can flip tiles.
+
+*Why:* Godot tiles can be any size, overlap their neighbours, and be
+flipped, turned or moved by a texture origin. Painting first gives all of
+that for free, and tiles that look alike in part still share VRAM. The price
+is that a cell can't be changed cheaply at run time; `set_cell()` will need
+the tile set's own blocks when it comes.
+
+### 16-colour tiles, with 256 colours as a fallback
+
+Tiles use 4 bits a pixel and 16 palettes of 15 colours when every 8x8 block
+fits in a palette. If any does not, all of the scene's layers use one
+palette of 255 colours at 8 bits a pixel. More than 255 colours is an error.
+
+*Why:* 16-colour tiles take half the VRAM. The fallback means art does not
+have to be drawn with palettes in mind.
+
+### Every layer streams through a 64x32 screen map
+
+Whole maps stay in main RAM. VRAM holds a 64x32 tile window for each layer,
+and only the rows and columns that scroll into view are written. Maps that
+would fit in VRAM work the same way.
+
+*Why:* there is one code path to test, levels can be any size, and screen
+maps take a fixed 16 KB of bank D, which leaves 112 KB for tiles.
+
+### Draw order is worked out every frame
+
+Sprites and layers are sorted by `z_index`, then tree order. Walking from
+front to back, a sprite that is behind a layer takes the next of the DS's
+four priorities. Sprites that are off screen take none. Scenes that could
+need more than four depths get a build warning, and the sprites furthest back
+then show in front of a layer that should cover them. `y_sort_enabled` is not
+supported yet.
+
+### The camera is a port of Godot's
+
+`runtime/src/camera.c` follows `camera_2d.cpp` from Godot 4.7, in fixed point.
+Recorded positions from Godot 4.7.1 are part of the tests, and must match to
+a tenth of a pixel. Objects that sit on exact half pixels can be drawn one
+pixel away from where Godot draws them, because fixed point rounds
+differently.
+
+Zoom and rotation are ignored with a build warning, and a rotated, scaled or
+skewed tile layer is an error. *Why:* the DS's text backgrounds can only
+scroll. Two of the four can rotate and scale, but with 256 tiles and no
+flips, which is a separate feature.
+
+### Empty space shows the project's clear colour
+
+The top screen's backdrop is Rendering > Environment > Default Clear Color
+from the project settings (Godot's grey if it isn't set), where it used to be
+black.

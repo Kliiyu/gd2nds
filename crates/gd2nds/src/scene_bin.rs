@@ -8,8 +8,8 @@
 //! starts on a 4-byte boundary.
 //!
 //! ```text
-//! header   56 bytes   magic "GDSC", version, counts, VRAM step, offsets
-//! nodes    32 bytes each
+//! header   80 bytes   magic "GDSC", version, counts, VRAM step, offsets
+//! nodes    36 bytes each
 //! sprites  12 bytes each
 //! frames    8 bytes each
 //! graphics 12 bytes each
@@ -17,26 +17,37 @@
 //! names     NUL-terminated node names
 //! pixels    each graphic's tiles, at the offset its record gives
 //! exports  16 bytes each: values the scene gives scripts' exported variables
+//! layers   20 bytes each: tile layers
+//! cameras  56 bytes each
+//! bg palette, bg tiles (as they go into VRAM), and the layers' maps
 //! ```
 
+use crate::camera::PlannedCamera;
 use crate::lz77;
 use crate::scene::Scene;
 use crate::sprites::SpritePlan;
+use crate::tiles::TilePlan;
 use crate::transform::to_fx;
 use crate::vram::VramPlan;
 
 pub const MAGIC: &[u8; 4] = b"GDSC";
-pub const VERSION: u16 = 2;
+pub const VERSION: u16 = 3;
 
 /// Must match GD_MAX_NODES in the runtime.
 pub const MAX_NODES: usize = 1024;
 
-pub const HEADER_SIZE: usize = 56;
-pub const NODE_SIZE: usize = 32;
+pub const HEADER_SIZE: usize = 80;
+pub const NODE_SIZE: usize = 36;
 pub const SPRITE_SIZE: usize = 12;
 pub const FRAME_SIZE: usize = 8;
 pub const GRAPHIC_SIZE: usize = 12;
 pub const EXPORT_SIZE: usize = 16;
+pub const LAYER_SIZE: usize = 20;
+pub const CAMERA_SIZE: usize = 56;
+
+/// The biggest scene file, unpacked. The runtime keeps the open scene in the
+/// DS's 4 MB of RAM, next to the program and, while loading, the packed file.
+pub const MAX_FILE_SIZE: usize = 2560 * 1024;
 
 /// Node types the runtime knows. Anything else is a plain node: it is
 /// kept in the tree, but has no transform and draws nothing.
@@ -44,10 +55,23 @@ pub const TYPE_NODE: u8 = 0;
 pub const TYPE_NODE2D: u8 = 1;
 pub const TYPE_SPRITE2D: u8 = 2;
 pub const TYPE_ANIMATED_SPRITE2D: u8 = 3;
+pub const TYPE_TILE_MAP_LAYER: u8 = 4;
+pub const TYPE_CAMERA2D: u8 = 5;
 
 pub const NODE_VISIBLE: u8 = 1;
 pub const NODE_CANVAS_ITEM: u8 = 2;
 pub const NODE_UNIQUE: u8 = 4;
+pub const NODE_Z_RELATIVE: u8 = 8;
+
+pub const LAYER_256_COLORS: u8 = 1;
+
+pub const CAMERA_ENABLED: u16 = 1;
+pub const CAMERA_FIXED_TOP_LEFT: u16 = 2;
+pub const CAMERA_LIMIT_ENABLED: u16 = 4;
+pub const CAMERA_LIMIT_SMOOTHED: u16 = 8;
+pub const CAMERA_SMOOTHING: u16 = 16;
+pub const CAMERA_DRAG_HORIZONTAL: u16 = 32;
+pub const CAMERA_DRAG_VERTICAL: u16 = 64;
 
 pub const SPRITE_FLIP_H: u8 = 1;
 pub const SPRITE_FLIP_V: u8 = 2;
@@ -96,6 +120,8 @@ fn node_type(type_name: &str) -> u8 {
         "Node2D" => TYPE_NODE2D,
         "Sprite2D" => TYPE_SPRITE2D,
         "AnimatedSprite2D" => TYPE_ANIMATED_SPRITE2D,
+        "TileMapLayer" | "TileMap" => TYPE_TILE_MAP_LAYER,
+        "Camera2D" => TYPE_CAMERA2D,
         _ => TYPE_NODE,
     }
 }
@@ -140,6 +166,8 @@ pub fn encode(
     scene: &Scene,
     plan: &SpritePlan,
     vram: &VramPlan,
+    tiles: &TilePlan,
+    cameras: &[PlannedCamera],
     scripts: &SceneScripts,
 ) -> Result<Vec<u8>, String> {
     if scene.nodes.len() > MAX_NODES {
@@ -165,6 +193,13 @@ pub fn encode(
     // Section offsets, filled in as the sections are written.
     let offsets_at = w.0.len();
     for _ in 0..9 {
+        w.u32(0);
+    }
+    w.u8(tiles.layers.len() as u8);
+    w.u8(cameras.len() as u8);
+    w.u16(tiles.palette.len() as u16);
+    let bg_offsets_at = w.0.len();
+    for _ in 0..5 {
         w.u32(0);
     }
     debug_assert_eq!(w.0.len(), HEADER_SIZE);
@@ -203,6 +238,9 @@ pub fn encode(
         if node.unique_name() {
             flags |= NODE_UNIQUE;
         }
+        if node.z_as_relative() {
+            flags |= NODE_Z_RELATIVE;
+        }
         w.u8(flags);
         w.u16(name);
         w.u16(
@@ -213,6 +251,8 @@ pub fn encode(
                 .flatten()
                 .unwrap_or(NO_SCRIPT),
         );
+        w.i16(node.z_index() as i16);
+        w.u16(0);
     }
 
     let sprites_off = w.pos();
@@ -292,9 +332,105 @@ pub fn encode(
         w.i32(x);
         w.i32(y);
     }
-    let total = w.pos();
+    let layers_off = w.pos();
+    let mut map_offset = 0;
+    for l in &tiles.layers {
+        let coord = |v: i32| {
+            i16::try_from(v).map_err(|_| {
+                format!(
+                    "{}: the layer has tiles too far from its node for the DS",
+                    l.name
+                )
+            })
+        };
+        let size = |v: usize| {
+            u16::try_from(v).map_err(|_| {
+                format!(
+                    "{}: the layer is {}x{} DS tiles, too big for the DS",
+                    l.name, l.width, l.height
+                )
+            })
+        };
+        w.u32(map_offset);
+        w.u16(l.node as u16);
+        w.i16(l.z_index as i16);
+        w.i16(coord(l.x)?);
+        w.i16(coord(l.y)?);
+        w.u16(size(l.width)?);
+        w.u16(size(l.height)?);
+        w.u8(l.tile_base);
+        w.u8(if tiles.colors_256 {
+            LAYER_256_COLORS
+        } else {
+            0
+        });
+        w.u16(0);
+        map_offset += 2 * l.map.len() as u32;
+    }
+
+    let cameras_off = w.pos();
+    for c in cameras {
+        w.u16(c.node as u16);
+        let mut flags = 0;
+        for (on, bit) in [
+            (c.enabled, CAMERA_ENABLED),
+            (c.fixed_top_left, CAMERA_FIXED_TOP_LEFT),
+            (c.limit_enabled, CAMERA_LIMIT_ENABLED),
+            (c.limit_smoothed, CAMERA_LIMIT_SMOOTHED),
+            (c.smoothing, CAMERA_SMOOTHING),
+            (c.drag_horizontal, CAMERA_DRAG_HORIZONTAL),
+            (c.drag_vertical, CAMERA_DRAG_VERTICAL),
+        ] {
+            if on {
+                flags |= bit;
+            }
+        }
+        w.u16(flags);
+        w.i32(to_fx(c.offset.0));
+        w.i32(to_fx(c.offset.1));
+        for v in c.limit {
+            w.i32(v);
+        }
+        w.i32(to_fx(c.smoothing_speed));
+        for v in c.drag_margin {
+            w.i32(to_fx(v));
+        }
+        w.i32(to_fx(c.drag_offset.0));
+        w.i32(to_fx(c.drag_offset.1));
+    }
+
+    let bg_palette_off = w.pos();
     debug_assert_eq!(
-        (total - exports_off) as usize,
+        (cameras_off - layers_off) as usize,
+        tiles.layers.len() * LAYER_SIZE
+    );
+    debug_assert_eq!(
+        (bg_palette_off - cameras_off) as usize,
+        cameras.len() * CAMERA_SIZE
+    );
+    for &c in &tiles.palette {
+        w.u16(c);
+    }
+    w.align4();
+    let bg_tiles_off = w.pos();
+    w.0.extend_from_slice(&tiles.tiles);
+    let maps_off = w.pos();
+    for &entry in tiles.layers.iter().flat_map(|l| &l.map) {
+        w.u16(entry);
+    }
+    w.align4();
+
+    let total = w.pos();
+    if total as usize > MAX_FILE_SIZE {
+        return Err(format!(
+            "the scene takes {} KB of RAM on the DS, {} KB of it tile maps; at most {} KB fit",
+            total / 1024,
+            (total - maps_off) / 1024,
+            MAX_FILE_SIZE / 1024
+        ));
+    }
+    debug_assert_eq!(
+        (layers_off - exports_off) as usize,
         scripts.exports.len() * EXPORT_SIZE
     );
 
@@ -329,6 +465,18 @@ pub fn encode(
     {
         w.set_u32(offsets_at + 4 * i, v);
     }
+    for (i, v) in [
+        layers_off,
+        cameras_off,
+        bg_palette_off,
+        bg_tiles_off,
+        maps_off,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        w.set_u32(bg_offsets_at + 4 * i, v);
+    }
     Ok(w.0)
 }
 
@@ -337,9 +485,12 @@ pub fn encode_compressed(
     scene: &Scene,
     plan: &SpritePlan,
     vram: &VramPlan,
+    tiles: &TilePlan,
+    cameras: &[PlannedCamera],
     scripts: &SceneScripts,
 ) -> Result<Vec<u8>, String> {
-    Ok(lz77::compress(&encode(scene, plan, vram, scripts)?))
+    let file = encode(scene, plan, vram, tiles, cameras, scripts)?;
+    Ok(lz77::compress(&file))
 }
 
 /// The header of a decoded scene file, for `dump-scene` and tests.
@@ -355,6 +506,9 @@ pub struct Header {
     pub banks: u8,
     pub exports: u16,
     pub total_size: u32,
+    pub layers: u8,
+    pub cameras: u8,
+    pub bg_colors: u16,
 }
 
 /// Unpack and check a scene file's header.
@@ -375,6 +529,9 @@ pub fn read_header(file: &[u8]) -> Result<Header, String> {
         banks: data[17],
         exports: u16_at(18),
         total_size: u32::from_le_bytes(data[52..56].try_into().unwrap()),
+        layers: data[56],
+        cameras: data[57],
+        bg_colors: u16_at(58),
     };
     if header.total_size as usize != data.len() {
         return Err(format!(
@@ -392,13 +549,28 @@ mod tests {
     use crate::{sprites, vram};
     use std::path::Path;
 
+    fn no_tiles() -> TilePlan {
+        TilePlan {
+            palette: vec![0],
+            ..TilePlan::default()
+        }
+    }
+
     #[test]
     fn encodes_the_test_scene() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/projects/sprites");
         let scene = Scene::load(&dir, &dir.join("main.tscn")).unwrap();
         let plan = sprites::plan_sprites(&scene).unwrap();
         let vram = vram::plan(&plan.graphics, &plan.graphic_sources).unwrap();
-        let raw = encode(&scene, &plan, &vram, &SceneScripts::default()).unwrap();
+        let raw = encode(
+            &scene,
+            &plan,
+            &vram,
+            &no_tiles(),
+            &[],
+            &SceneScripts::default(),
+        )
+        .unwrap();
 
         let header = read_header(&lz77::compress(&raw)).unwrap();
         assert_eq!(
@@ -414,6 +586,9 @@ mod tests {
                 banks: 1,
                 exports: 0,
                 total_size: raw.len() as u32,
+                layers: 0,
+                cameras: 0,
+                bg_colors: 1,
             }
         );
 
@@ -424,7 +599,7 @@ mod tests {
         assert_eq!([i32_at(16), i32_at(20)], [20 * 4096, 20 * 4096]);
         assert_eq!(u16::from_le_bytes([node[24], node[25]]), 2);
         assert_eq!(node[26], TYPE_SPRITE2D);
-        assert_eq!(node[27], NODE_VISIBLE | NODE_CANVAS_ITEM);
+        assert_eq!(node[27], NODE_VISIBLE | NODE_CANVAS_ITEM | NODE_Z_RELATIVE);
         assert_eq!(u16::from_le_bytes([node[30], node[31]]), NO_SCRIPT);
 
         let sprites_off = u32::from_le_bytes(raw[24..28].try_into().unwrap()) as usize;
@@ -454,7 +629,7 @@ mod tests {
                 },
             ],
         };
-        let raw = encode(&scene, &plan, &vram, &scripts).unwrap();
+        let raw = encode(&scene, &plan, &vram, &no_tiles(), &[], &scripts).unwrap();
         assert_eq!(read_header(&lz77::compress(&raw)).unwrap().exports, 2);
 
         let script_of = |n: usize| {
@@ -469,7 +644,7 @@ mod tests {
         let u32_at = |i: usize| u32::from_le_bytes(raw[i..i + 4].try_into().unwrap()) as usize;
         let (names_off, exports_off) = (u32_at(40), u32_at(48));
         assert_eq!(exports_off % 4, 0);
-        assert_eq!(exports_off + 2 * EXPORT_SIZE, raw.len());
+        assert_eq!(exports_off + 2 * EXPORT_SIZE, u32_at(60)); // the layers
         let home = &raw[exports_off + EXPORT_SIZE..][..EXPORT_SIZE];
         let name_at = names_off + u16::from_le_bytes([home[2], home[3]]) as usize;
         assert_eq!(&raw[name_at..name_at + 5], b"home\0");

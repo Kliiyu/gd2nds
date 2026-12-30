@@ -36,6 +36,126 @@ pub const PROPS: &[PropBinding] = &[
         get: "gd_canvas_item_is_visible",
         set: Some("gd_canvas_item_set_visible"),
     },
+    PropBinding {
+        class: "CanvasItem",
+        name: "z_index",
+        get: "gd_canvas_item_get_z_index",
+        set: Some("gd_canvas_item_set_z_index"),
+    },
+    PropBinding {
+        class: "CanvasItem",
+        name: "z_as_relative",
+        get: "gd_canvas_item_is_z_relative",
+        set: Some("gd_canvas_item_set_z_relative"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "enabled",
+        get: "gd_camera2d_is_enabled",
+        set: Some("gd_camera2d_set_enabled"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "offset",
+        get: "gd_camera2d_get_offset",
+        set: Some("gd_camera2d_set_offset"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "limit_enabled",
+        get: "gd_camera2d_get_limit_enabled",
+        set: Some("gd_camera2d_set_limit_enabled"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "limit_smoothed",
+        get: "gd_camera2d_get_limit_smoothed",
+        set: Some("gd_camera2d_set_limit_smoothed"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "position_smoothing_enabled",
+        get: "gd_camera2d_get_position_smoothing_enabled",
+        set: Some("gd_camera2d_set_position_smoothing_enabled"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "drag_horizontal_enabled",
+        get: "gd_camera2d_get_drag_horizontal_enabled",
+        set: Some("gd_camera2d_set_drag_horizontal_enabled"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "drag_vertical_enabled",
+        get: "gd_camera2d_get_drag_vertical_enabled",
+        set: Some("gd_camera2d_set_drag_vertical_enabled"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "limit_left",
+        get: "gd_camera2d_get_limit_left",
+        set: Some("gd_camera2d_set_limit_left"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "limit_top",
+        get: "gd_camera2d_get_limit_top",
+        set: Some("gd_camera2d_set_limit_top"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "limit_right",
+        get: "gd_camera2d_get_limit_right",
+        set: Some("gd_camera2d_set_limit_right"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "limit_bottom",
+        get: "gd_camera2d_get_limit_bottom",
+        set: Some("gd_camera2d_set_limit_bottom"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "position_smoothing_speed",
+        get: "gd_camera2d_get_position_smoothing_speed",
+        set: Some("gd_camera2d_set_position_smoothing_speed"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "drag_left_margin",
+        get: "gd_camera2d_get_drag_left_margin",
+        set: Some("gd_camera2d_set_drag_left_margin"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "drag_top_margin",
+        get: "gd_camera2d_get_drag_top_margin",
+        set: Some("gd_camera2d_set_drag_top_margin"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "drag_right_margin",
+        get: "gd_camera2d_get_drag_right_margin",
+        set: Some("gd_camera2d_set_drag_right_margin"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "drag_bottom_margin",
+        get: "gd_camera2d_get_drag_bottom_margin",
+        set: Some("gd_camera2d_set_drag_bottom_margin"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "drag_horizontal_offset",
+        get: "gd_camera2d_get_drag_horizontal_offset",
+        set: Some("gd_camera2d_set_drag_horizontal_offset"),
+    },
+    PropBinding {
+        class: "Camera2D",
+        name: "drag_vertical_offset",
+        get: "gd_camera2d_get_drag_vertical_offset",
+        set: Some("gd_camera2d_set_drag_vertical_offset"),
+    },
 ];
 
 /// A method of a Godot class. The C function takes the node first.
@@ -71,6 +191,36 @@ pub const METHODS: &[MethodBinding] = &[
         name: "get_parent",
         c: "gd_node_get_parent",
     },
+    MethodBinding {
+        class: "Camera2D",
+        name: "make_current",
+        c: "gd_camera2d_make_current",
+    },
+    MethodBinding {
+        class: "Camera2D",
+        name: "is_current",
+        c: "gd_camera2d_is_current",
+    },
+    MethodBinding {
+        class: "Camera2D",
+        name: "reset_smoothing",
+        c: "gd_camera2d_reset_smoothing",
+    },
+    MethodBinding {
+        class: "Camera2D",
+        name: "force_update_scroll",
+        c: "gd_camera2d_force_update_scroll",
+    },
+    MethodBinding {
+        class: "Camera2D",
+        name: "get_screen_center_position",
+        c: "gd_camera2d_get_screen_center_position",
+    },
+    MethodBinding {
+        class: "Camera2D",
+        name: "get_target_position",
+        c: "gd_camera2d_get_target_position",
+    },
 ];
 
 /// Godot classes the runtime can test with `is`, and the C test for
@@ -81,6 +231,8 @@ pub const IS_TYPES: &[(&str, &str)] = &[
     ("Node2D", "gd_node_is_node2d"),
     ("Sprite2D", "gd_node_is_sprite2d"),
     ("AnimatedSprite2D", "gd_node_is_animated_sprite2d"),
+    ("TileMapLayer", "gd_node_is_tile_map_layer"),
+    ("Camera2D", "gd_node_is_camera2d"),
 ];
 
 pub fn is_type(class: &str) -> Option<&'static str> {

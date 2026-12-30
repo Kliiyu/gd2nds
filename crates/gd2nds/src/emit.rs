@@ -35,12 +35,15 @@ const TEMPLATE_FILES: &[EmbeddedFile] = &[
         "runtime/include/gdds/scene_format.h",
         "runtime/include/gdds/scene_format.h"
     ),
+    embed!("runtime/src/camera.c", "runtime/src/camera.c"),
     embed!("runtime/src/gdds.c", "runtime/src/gdds.c"),
     embed!("runtime/src/input.c", "runtime/src/input.c"),
     embed!("runtime/src/internal.h", "runtime/src/internal.h"),
     embed!("runtime/src/math.c", "runtime/src/math.c"),
+    embed!("runtime/src/order.c", "runtime/src/order.c"),
     embed!("runtime/src/scene.c", "runtime/src/scene.c"),
     embed!("runtime/src/script.c", "runtime/src/script.c"),
+    embed!("runtime/src/tilemap.c", "runtime/src/tilemap.c"),
     embed!("runtime/src/tree.c", "runtime/src/tree.c"),
 ];
 

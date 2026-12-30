@@ -6,7 +6,8 @@
 // NitroFS. The runtime loads one scene at a time into a pool of nodes,
 // works out each node's place on screen from its fixed-point transform
 // every frame, and draws Sprite2D and AnimatedSprite2D nodes as hardware
-// sprites, with affine matrices for rotation, scale and skew.
+// sprites, with affine matrices for rotation, scale and skew. TileMapLayer
+// nodes are hardware backgrounds, and the current Camera2D scrolls it all.
 
 #ifndef GDDS_H
 #define GDDS_H
@@ -36,8 +37,8 @@ void gdds_init(void);
 // Read the keys. Call at the start of each frame.
 void gdds_frame_begin(void);
 
-// Wait for VBlank, then copy shadow OAM and affine matrices to the
-// hardware. Call after gd_scene_update(), at the end of each frame.
+// Wait for VBlank, then copy shadow OAM, affine matrices and the tile
+// layers' maps and scroll to the hardware. Call after gd_scene_update(), at the end of each frame.
 void gdds_frame_end(void);
 
 // Load a scene by its Godot path, such as "res://levels/one.tscn", from
@@ -48,8 +49,9 @@ bool gd_scene_change(const char *res_path);
 // Why the last gd_scene_change() failed.
 const char *gd_scene_error(void);
 
-// Advance animations, update the node tree's global transforms and write
-// every sprite to shadow OAM. Call once a frame.
+// Advance animations, update the node tree's global transforms and the
+// camera, then lay out every sprite and tile layer in z order for the next
+// gdds_frame_end(). Call once a frame.
 void gd_scene_update(void);
 
 // Nodes are numbered in tree order, from 0 (the root).
@@ -69,7 +71,7 @@ void gd_node_set_transform(int node, gd_transform t);
 void gd_node_get_position(int node, fx32 *x, fx32 *y);
 void gd_node_set_position(int node, fx32 x, fx32 y);
 
-// The transform on screen, as of the last gd_scene_update().
+// The transform in the world, before the camera, as of the last gd_scene_update().
 gd_transform gd_node_get_global_transform(int node);
 
 // The node's own `visible`, and whether it shows, counting its parents.

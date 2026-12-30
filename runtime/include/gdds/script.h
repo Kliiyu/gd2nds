@@ -83,6 +83,8 @@ bool gd_node_is_canvas_item(int node);
 bool gd_node_is_node2d(int node);
 bool gd_node_is_sprite2d(int node);
 bool gd_node_is_animated_sprite2d(int node);
+bool gd_node_is_tile_map_layer(int node);
+bool gd_node_is_camera2d(int node);
 
 // Node2D and CanvasItem properties and methods.
 gd_vector2 gd_node2d_get_position(int node);
@@ -94,6 +96,54 @@ void gd_canvas_item_set_visible(int node, bool v);
 void gd_canvas_item_show(int node);
 void gd_canvas_item_hide(int node);
 bool gd_canvas_item_is_visible_in_tree(int node);
+int32_t gd_canvas_item_get_z_index(int node);
+void gd_canvas_item_set_z_index(int node, int32_t v);
+bool gd_canvas_item_is_z_relative(int node);
+void gd_canvas_item_set_z_relative(int node, bool v);
+
+// Camera2D properties and methods. Changes show at the end of the frame.
+void gd_camera2d_make_current(int node);
+bool gd_camera2d_is_current(int node);
+void gd_camera2d_reset_smoothing(int node);
+void gd_camera2d_force_update_scroll(int node);
+gd_vector2 gd_camera2d_get_screen_center_position(int node);
+gd_vector2 gd_camera2d_get_target_position(int node);
+bool gd_camera2d_is_enabled(int node);
+void gd_camera2d_set_enabled(int node, bool v);
+gd_vector2 gd_camera2d_get_offset(int node);
+void gd_camera2d_set_offset(int node, gd_vector2 v);
+bool gd_camera2d_get_limit_enabled(int node);
+void gd_camera2d_set_limit_enabled(int node, bool v);
+bool gd_camera2d_get_limit_smoothed(int node);
+void gd_camera2d_set_limit_smoothed(int node, bool v);
+bool gd_camera2d_get_position_smoothing_enabled(int node);
+void gd_camera2d_set_position_smoothing_enabled(int node, bool v);
+bool gd_camera2d_get_drag_horizontal_enabled(int node);
+void gd_camera2d_set_drag_horizontal_enabled(int node, bool v);
+bool gd_camera2d_get_drag_vertical_enabled(int node);
+void gd_camera2d_set_drag_vertical_enabled(int node, bool v);
+int32_t gd_camera2d_get_limit_left(int node);
+void gd_camera2d_set_limit_left(int node, int32_t v);
+int32_t gd_camera2d_get_limit_top(int node);
+void gd_camera2d_set_limit_top(int node, int32_t v);
+int32_t gd_camera2d_get_limit_right(int node);
+void gd_camera2d_set_limit_right(int node, int32_t v);
+int32_t gd_camera2d_get_limit_bottom(int node);
+void gd_camera2d_set_limit_bottom(int node, int32_t v);
+fx32 gd_camera2d_get_position_smoothing_speed(int node);
+void gd_camera2d_set_position_smoothing_speed(int node, fx32 v);
+fx32 gd_camera2d_get_drag_left_margin(int node);
+void gd_camera2d_set_drag_left_margin(int node, fx32 v);
+fx32 gd_camera2d_get_drag_top_margin(int node);
+void gd_camera2d_set_drag_top_margin(int node, fx32 v);
+fx32 gd_camera2d_get_drag_right_margin(int node);
+void gd_camera2d_set_drag_right_margin(int node, fx32 v);
+fx32 gd_camera2d_get_drag_bottom_margin(int node);
+void gd_camera2d_set_drag_bottom_margin(int node, fx32 v);
+fx32 gd_camera2d_get_drag_horizontal_offset(int node);
+void gd_camera2d_set_drag_horizontal_offset(int node, fx32 v);
+fx32 gd_camera2d_get_drag_vertical_offset(int node);
+void gd_camera2d_set_drag_vertical_offset(int node, fx32 v);
 
 // Input. Actions are bit masks of DS keys, from gd2nds_input.h. `exact`
 // is Godot's exact_match: no other key may be held.

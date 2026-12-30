@@ -44,11 +44,17 @@ void gd__load_nodes(const gd_scene_header *h)
         n->type = d->type;
         n->flags = d->flags;
         n->visible_in_tree = true;
+        n->z_index = d->z_index;
+        n->z_global = 0;
     }
 }
 
+// Godot's CANVAS_ITEM_Z_MIN and CANVAS_ITEM_Z_MAX.
+#define Z_LIMIT 4096
+
 // Godot places a 2D node relative to its parent only when the parent is 2D
-// too; a plain Node starts the chain again. The same goes for visibility.
+// too; a plain Node starts the chain again. The same goes for visibility
+// and z_index.
 void gd__update_globals(void)
 {
     for (int i = 0; i < gd__node_count; i++)
@@ -58,6 +64,7 @@ void gd__update_globals(void)
         {
             n->global = identity;
             n->visible_in_tree = true;
+            n->z_global = 0;
             continue;
         }
         const gd_node *p = NULL;
@@ -66,6 +73,10 @@ void gd__update_globals(void)
 
         n->global = p ? gd__transform_mul(&p->global, &n->local) : n->local;
         n->visible_in_tree = (n->flags & GD_NODE_VISIBLE) && (p == NULL || p->visible_in_tree);
+        int z = n->z_index;
+        if (p != NULL && (n->flags & GD_NODE_Z_RELATIVE))
+            z += p->z_global;
+        n->z_global = z < -Z_LIMIT ? -Z_LIMIT : z > Z_LIMIT ? Z_LIMIT : z;
     }
 }
 

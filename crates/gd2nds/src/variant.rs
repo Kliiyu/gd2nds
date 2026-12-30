@@ -370,6 +370,38 @@ impl Value {
         }
     }
 
+    pub fn as_vector2i(&self) -> Option<(i32, i32)> {
+        match self.call_args("Vector2i")? {
+            [Value::Int(x), Value::Int(y)] => {
+                Some((i32::try_from(*x).ok()?, i32::try_from(*y).ok()?))
+            }
+            _ => None,
+        }
+    }
+
+    /// Red, green, blue and alpha, from 0 to 1.
+    pub fn as_color(&self) -> Option<[f64; 4]> {
+        match self.call_args("Color")? {
+            [r, g, b, a] => Some([r.as_f64()?, g.as_f64()?, b.as_f64()?, a.as_f64()?]),
+            _ => None,
+        }
+    }
+
+    /// A PackedByteArray, which Godot writes as numbers or, in newer files,
+    /// as one base64 string.
+    pub fn as_bytes(&self) -> Option<Vec<u8>> {
+        match self.call_args("PackedByteArray")? {
+            [Value::String(text)] => decode_base64(text),
+            numbers => numbers
+                .iter()
+                .map(|n| match n {
+                    Value::Int(i) => u8::try_from(*i).ok(),
+                    _ => None,
+                })
+                .collect(),
+        }
+    }
+
     pub fn as_rect2(&self) -> Option<(f64, f64, f64, f64)> {
         match self.call_args("Rect2")? {
             [x, y, w, h] => Some((x.as_f64()?, y.as_f64()?, w.as_f64()?, h.as_f64()?)),
@@ -400,6 +432,29 @@ impl Value {
     }
 }
 
+/// Standard base64, padded with `=`.
+fn decode_base64(text: &str) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(text.len() / 4 * 3);
+    let (mut bits, mut count) = (0u32, 0);
+    for c in text.trim_end_matches('=').bytes() {
+        let digit = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        };
+        bits = (bits << 6) | digit as u32;
+        count += 6;
+        if count >= 8 {
+            count -= 8;
+            out.push((bits >> count) as u8);
+        }
+    }
+    Some(out)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum ResourceRef<'a> {
     Ext(&'a str),
@@ -412,6 +467,19 @@ mod tests {
 
     fn v(text: &str) -> Value {
         parse_value(text).unwrap_or_else(|e| panic!("{text:?}: {e:?}"))
+    }
+
+    #[test]
+    fn packed_byte_arrays() {
+        assert_eq!(v("PackedByteArray(0, 255)").as_bytes(), Some(vec![0, 255]));
+        assert_eq!(v("PackedByteArray()").as_bytes(), Some(vec![]));
+        assert_eq!(
+            v("PackedByteArray(\"AAEC/w==\")").as_bytes(),
+            Some(vec![0, 1, 2, 255])
+        );
+        assert_eq!(v("PackedByteArray(\"+/\")").as_bytes(), Some(vec![0xfb]));
+        assert_eq!(v("PackedByteArray(\"?\")").as_bytes(), None);
+        assert_eq!(v("PackedByteArray(256)").as_bytes(), None);
     }
 
     #[test]

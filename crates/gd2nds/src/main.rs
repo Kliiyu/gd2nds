@@ -2,11 +2,12 @@
 //! gd2nds: compile a Godot 4 project into a Nintendo DS ROM.
 //!
 //! It reads `project.godot` and every scene, compiles the project's
-//! GDScript to C, converts sprites to DS graphics, plans sprite VRAM, packs
+//! GDScript to C, converts sprites and tile maps to DS graphics, plans VRAM, packs
 //! each scene into an LZ77-compressed file for NitroFS, writes a BlocksDS
 //! build directory with the C runtime, and runs `make` to produce a `.nds`
 //! file.
 
+mod camera;
 mod emit;
 mod gfx;
 mod input_map;
@@ -17,6 +18,8 @@ mod scene;
 mod scene_bin;
 mod scripts;
 mod sprites;
+mod tiles;
+mod tileset;
 mod transform;
 mod variant;
 mod vram;
@@ -25,12 +28,14 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::rc::Rc;
 
+use camera::PlannedCamera;
 use emit::PackedScene;
 use input_map::InputMap;
 use project::{ProjectConfig, TARGET_GODOT_VERSION};
 use scene::Scene;
 use scene_bin::SceneScripts;
 use sprites::SpritePlan;
+use tiles::TilePlan;
 use vram::VramPlan;
 
 const USAGE: &str = "\
@@ -199,30 +204,43 @@ struct Compiled {
     scene: Scene,
     plan: SpritePlan,
     vram: VramPlan,
+    tiles: TilePlan,
+    cameras: Vec<PlannedCamera>,
     /// The LZ77-compressed scene file.
     data: Vec<u8>,
 }
 
-/// Plan a loaded scene's sprites and VRAM, and pack it into a scene file.
-fn pack_scene(scene: Scene, scripts: &SceneScripts) -> Result<Compiled, String> {
+/// Plan a loaded scene's sprites, tile layers, cameras and VRAM, and pack it
+/// into a scene file. `backdrop` is the project's clear colour.
+fn pack_scene(scene: Scene, backdrop: u16, scripts: &SceneScripts) -> Result<Compiled, String> {
     let path = scene.path.clone();
     let plan = sprites::plan_sprites(&scene).map_err(|e| e.to_string())?;
     let vram = vram::plan(&plan.graphics, &plan.graphic_sources)
         .map_err(|e| format!("{}: {e}", path.display()))?;
-    let data = scene_bin::encode_compressed(&scene, &plan, &vram, scripts)
+    let tiles = tiles::plan_tiles(&scene, backdrop).map_err(|e| e.to_string())?;
+    tiles::check_priorities(&scene, &plan, &tiles);
+    let cameras = camera::plan_cameras(&scene).map_err(|e| e.to_string())?;
+    let data = scene_bin::encode_compressed(&scene, &plan, &vram, &tiles, &cameras, scripts)
         .map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(Compiled {
         scene,
         plan,
         vram,
+        tiles,
+        cameras,
         data,
     })
 }
 
 /// One scene on its own, without its scripts, for `dump-scene`.
-fn compile_scene(project_dir: &Path, path: &Path) -> Result<Compiled, String> {
+fn compile_scene(
+    project_dir: &Path,
+    config: &ProjectConfig,
+    path: &Path,
+) -> Result<Compiled, String> {
     let scene = Scene::load(project_dir, path).map_err(|e| e.to_string())?;
-    pack_scene(scene, &SceneScripts::default())
+    let backdrop = tiles::ds_color(config.clear_color());
+    pack_scene(scene, backdrop, &SceneScripts::default())
 }
 
 /// Compile every scene in the project, so the game can change to any of
@@ -275,6 +293,7 @@ fn compile_project(
     let compiled_scripts = scripts::compile(project_dir, &with_res, input_map)?;
     drop(with_res);
 
+    let backdrop = tiles::ds_color(config.clear_color());
     let mut scenes = Vec::new();
     for (rel_path, scene) in loaded {
         let is_main = main_path.as_ref() == Some(&scene.path);
@@ -282,7 +301,7 @@ fn compile_project(
         let packed = compiled_scripts
             .for_scene(&scene)
             .map_err(|e| format!("res://{rel_path}: {e}"))
-            .and_then(|s| pack_scene(scene, &s));
+            .and_then(|s| pack_scene(scene, backdrop, &s));
         match packed {
             Ok(compiled) => scenes.push(PackedScene {
                 rel_path,
@@ -322,8 +341,10 @@ fn run_dump_scene(project_dir: &Path) -> ExitCode {
         scene,
         plan,
         vram,
+        tiles,
+        cameras,
         data,
-    } = match compile_scene(project_dir, &path) {
+    } = match compile_scene(project_dir, &config, &path) {
         Ok(compiled) => compiled,
         Err(message) => {
             eprintln!("error: {message}");
@@ -407,6 +428,42 @@ fn run_dump_scene(project_dir: &Path) -> ExitCode {
                 f.graphic, f.dx, f.dy, f.ticks
             );
         }
+    }
+
+    if !tiles.layers.is_empty() {
+        println!(
+            "\nTile layers ({} KB of tiles in VRAM, {}):",
+            tiles.tiles.len().div_ceil(1024),
+            if tiles.colors_256 {
+                "256 colours".to_string()
+            } else {
+                format!("{} palettes of 16", tiles.palette.len().div_ceil(16))
+            }
+        );
+    }
+    for l in &tiles.layers {
+        println!(
+            "  {:<16}{}x{} DS tiles from ({}, {}), {} different, z {}",
+            l.name,
+            l.width,
+            l.height,
+            l.x,
+            l.y,
+            l.tile_count,
+            scene.nodes[l.node].global_z + l.z_index
+        );
+    }
+    if !cameras.is_empty() {
+        println!("\nCameras:");
+    }
+    for c in &cameras {
+        println!(
+            "  {:<16}limits {:?}{}{}",
+            scene.nodes[c.node].name,
+            c.limit,
+            if c.smoothing { ", smoothed" } else { "" },
+            if c.enabled { "" } else { ", disabled" }
+        );
     }
 
     match scene_bin::read_header(&data) {

@@ -35,6 +35,7 @@ impl std::error::Error for SceneError {}
 #[derive(Debug)]
 pub struct Scene {
     pub path: PathBuf,
+    pub project_dir: PathBuf,
     pub ext_resources: Vec<ExtResource>,
     pub sub_resources: Vec<SubResource>,
     pub nodes: Vec<Node>,
@@ -108,6 +109,8 @@ pub struct Node {
     pub global: Transform2D,
     /// False if this node or a 2D parent has `visible = false`.
     pub global_visible: bool,
+    /// `z_index` with the 2D parents' added, as Godot orders drawing by.
+    pub global_z: i32,
     /// The path from the scene's root: "." for the root, "Body/Arm" for a
     /// grandchild.
     pub path: String,
@@ -177,6 +180,15 @@ impl Node {
         self.bool_prop("visible", true)
     }
 
+    pub fn z_index(&self) -> i32 {
+        self.f64_prop("z_index", 0.0) as i32
+    }
+
+    /// Whether `z_index` adds to the parent's.
+    pub fn z_as_relative(&self) -> bool {
+        self.bool_prop("z_as_relative", true)
+    }
+
     pub fn centered(&self) -> bool {
         self.bool_prop("centered", true)
     }
@@ -199,7 +211,80 @@ impl Node {
 /// Node types that have a 2D transform, so their children are placed
 /// relative to them. Grows as node types arrive.
 pub fn is_canvas_item(type_name: &str) -> bool {
-    matches!(type_name, "Node2D" | "Sprite2D" | "AnimatedSprite2D")
+    matches!(
+        type_name,
+        "Node2D" | "Sprite2D" | "AnimatedSprite2D" | "TileMapLayer" | "TileMap" | "Camera2D"
+    )
+}
+
+/// A resource saved in its own `.tres` file, such as a TileSet.
+#[derive(Debug)]
+pub struct ResourceFile {
+    pub path: PathBuf,
+    pub ext_resources: Vec<ExtResource>,
+    pub sub_resources: Vec<SubResource>,
+    /// The file's own resource; its id is empty.
+    pub main: SubResource,
+}
+
+impl ResourceFile {
+    pub fn load(project_dir: &Path, path: &Path) -> Result<ResourceFile, SceneError> {
+        let err = |line: usize, message: String| SceneError {
+            file: path.to_path_buf(),
+            line,
+            message,
+        };
+        let text = std::fs::read_to_string(path)
+            .map_err(|e| err(0, format!("could not read the resource: {e}")))?;
+        let sections = resource::parse(&text).map_err(|e| err(e.line, e.message))?;
+        let header = sections.first().filter(|h| h.tag == "gd_resource");
+        let Some(type_name) = header.and_then(|h| h.attr("type")).and_then(Value::as_str) else {
+            return Err(err(0, "not a Godot text resource (.tres)".into()));
+        };
+
+        let mut file = ResourceFile {
+            path: path.to_path_buf(),
+            ext_resources: Vec::new(),
+            sub_resources: Vec::new(),
+            main: SubResource {
+                id: String::new(),
+                type_name: type_name.to_string(),
+                props: Vec::new(),
+            },
+        };
+        for section in &sections[1..] {
+            let at = |m| err(section.line, m);
+            match section.tag.as_str() {
+                "ext_resource" => file
+                    .ext_resources
+                    .push(ext_resource(project_dir, section).map_err(at)?),
+                "sub_resource" => file.sub_resources.push(sub_resource(section).map_err(at)?),
+                "resource" => file.main.props = section.props.clone(),
+                _ => {}
+            }
+        }
+        Ok(file)
+    }
+}
+
+fn ext_resource(project_dir: &Path, section: &Section) -> Result<ExtResource, String> {
+    let res = required_attr(section, "path")?;
+    let path =
+        res_path(project_dir, &res).ok_or_else(|| format!("path {res:?} is not a res:// path"))?;
+    Ok(ExtResource {
+        id: required_attr(section, "id")?,
+        type_name: required_attr(section, "type")?,
+        res,
+        path,
+    })
+}
+
+fn sub_resource(section: &Section) -> Result<SubResource, String> {
+    Ok(SubResource {
+        id: required_attr(section, "id")?,
+        type_name: required_attr(section, "type")?,
+        props: section.props.clone(),
+    })
 }
 
 impl Scene {
@@ -225,15 +310,18 @@ impl Scene {
             return Err(err(0, "the file is empty".into()));
         };
         let format = header.attr("format").and_then(Value::as_f64);
-        if header.tag != "gd_scene" || format != Some(3.0) {
+        // Format 4 is the same but for base64 PackedByteArrays, which Godot
+        // uses for tile maps.
+        if header.tag != "gd_scene" || !matches!(format, Some(3.0 | 4.0)) {
             return Err(err(
                 header.line,
-                "not a Godot 4 scene (gd_scene format=3)".into(),
+                "not a Godot 4 scene (gd_scene format=3 or 4)".into(),
             ));
         }
 
         let mut scene = Scene {
             path: path.to_path_buf(),
+            project_dir: project_dir.to_path_buf(),
             ext_resources: Vec::new(),
             sub_resources: Vec::new(),
             nodes: Vec::new(),
@@ -245,29 +333,16 @@ impl Scene {
         for section in &sections[1..] {
             match section.tag.as_str() {
                 "ext_resource" => {
-                    let id = required_attr(section, "id").map_err(|m| err(section.line, m))?;
-                    let type_name =
-                        required_attr(section, "type").map_err(|m| err(section.line, m))?;
-                    let res = required_attr(section, "path").map_err(|m| err(section.line, m))?;
-                    let file = res_path(project_dir, &res).ok_or_else(|| {
-                        err(section.line, format!("path {res:?} is not a res:// path"))
-                    })?;
-                    scene.ext_resources.push(ExtResource {
-                        id,
-                        type_name,
-                        res,
-                        path: file,
-                    });
+                    let ext = ext_resource(project_dir, section);
+                    scene
+                        .ext_resources
+                        .push(ext.map_err(|m| err(section.line, m))?);
                 }
                 "sub_resource" => {
-                    let id = required_attr(section, "id").map_err(|m| err(section.line, m))?;
-                    let type_name =
-                        required_attr(section, "type").map_err(|m| err(section.line, m))?;
-                    scene.sub_resources.push(SubResource {
-                        id,
-                        type_name,
-                        props: section.props.clone(),
-                    });
+                    let sub = sub_resource(section);
+                    scene
+                        .sub_resources
+                        .push(sub.map_err(|m| err(section.line, m))?);
                 }
                 "node" => {
                     let name = required_attr(section, "name").map_err(|m| err(section.line, m))?;
@@ -323,6 +398,7 @@ impl Scene {
                         local: Transform2D::IDENTITY,
                         global: Transform2D::IDENTITY,
                         global_visible: true,
+                        global_z: 0,
                         path: own_path,
                         script,
                         line: section.line,
@@ -395,16 +471,20 @@ impl Scene {
 
             let local =
                 Transform2D::new(node.rotation(), node.scale(), node.skew(), node.position());
-            let (base, parent_visible) = match node.parent.map(|p| &self.nodes[p]) {
-                Some(parent) if parent.is_canvas_item() => (parent.global, parent.global_visible),
-                _ => (Transform2D::IDENTITY, true),
+            let (base, parent_visible, parent_z) = match node.parent.map(|p| &self.nodes[p]) {
+                Some(parent) if parent.is_canvas_item() => {
+                    (parent.global, parent.global_visible, parent.global_z)
+                }
+                _ => (Transform2D::IDENTITY, true, 0),
             };
+            let z = node.z_index() + if node.z_as_relative() { parent_z } else { 0 };
             let visible = parent_visible && node.visible();
 
             let node = &mut self.nodes[i];
             node.local = local;
             node.global = base * local;
             node.global_visible = visible;
+            node.global_z = z.clamp(-4096, 4096);
         }
     }
 

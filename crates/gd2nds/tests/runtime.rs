@@ -81,3 +81,11 @@ fn input_actions() {
         &["src/math.c", "src/input.c", "tests/input_test.c"],
     );
 }
+
+#[test]
+fn tile_streaming_and_draw_order() {
+    run_c_test(
+        "tilemap",
+        &["src/tilemap.c", "src/order.c", "tests/tilemap_test.c"],
+    );
+}

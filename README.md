@@ -23,13 +23,20 @@ gd2nds is in early development and cannot compile real games yet.
 | 1. Hello ROM | CLI reads `project.godot`, builds a ROM with a test sprite | Done, runs in melonDS |
 | 2. Scenes and assets | `.tscn` parsing, sprites and `SpriteFrames` shown at editor positions, with rotation, scale and skew; scenes packed into NitroFS | Done, runs in melonDS |
 | 3. GDScript core | Typed GDScript compiled to C: `_ready`, `_process`, `Input`, `position` | Core done, runs in DeSmuME; signals, timers and scene changes next |
-| 4. Tilemaps and camera | `TileMapLayer` backgrounds, `Camera2D` scrolling, z-order | Planned |
+| 4. Tilemaps and camera | `TileMapLayer` backgrounds, `Camera2D` scrolling, z-order | Done, runs in DeSmuME |
 | 5. Hardening | Error messages with file and line, emulator tests, VRAM report | Planned |
 
 Today the ROM shows the project's main scene on the top screen: its
 `Sprite2D` and `AnimatedSprite2D` nodes where the Godot editor places them,
 rotated, scaled, skewed and flipped, with animations playing. Every `.tscn`
 is packed into the ROM, so later milestones can change scenes from scripts.
+
+`TileMapLayer` nodes (and older `TileMap` nodes) become DS backgrounds that
+scroll with the scene's `Camera2D`, with its limits, smoothing, drag margins
+and offset working as in Godot. Levels can be far bigger than the screen.
+Sprites and tile layers are drawn in Godot's order: by `z_index`, then by
+place in the tree. Tiles have no collision yet, camera zoom and rotation are
+ignored with a warning, and animated tiles show their first frame.
 
 Typed GDScript attached to those nodes is compiled to C and runs every
 frame: `_ready`, `_process` and `_physics_process`, exported and `@onready`
@@ -105,7 +112,19 @@ sprites per screen. gd2nds will check these limits at build time and fail
 with the assets responsible, rather than producing a ROM that misbehaves.
 Two that apply today: a scene can use 256 KB of sprite graphics, and its
 rotated, scaled or skewed sprites can use 32 different transforms (sprites
-with the same rotation, scale, skew and flips share one). See the
+with the same rotation, scale, skew and flips share one).
+
+Tile layers have limits of their own:
+
+- 4 tile layers in a scene, since the DS has 4 backgrounds
+- 1024 different 8x8 tiles in a layer (mirrored tiles count once) and 112 KB
+  of tiles in all
+- 16 palettes of 15 colours where every 8x8 tile fits in one palette, or
+  else 255 colours for all layers together, which takes twice the VRAM
+- 4 depths for sprites between tile layers; gd2nds warns when a scene needs
+  more
+
+`gd2nds dump-scene` shows how much of this a scene uses. See the
 documentation for details.
 
 ## Repository layout

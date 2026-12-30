@@ -104,6 +104,15 @@ impl ProjectConfig {
         self.sections.get(section).into_iter().flatten()
     }
 
+    /// The colour Godot clears the screen to, red, green and blue.
+    pub fn clear_color(&self) -> [u8; 3] {
+        let color = self
+            .get("rendering", "environment/defaults/default_clear_color")
+            .and_then(Value::as_color)
+            .unwrap_or([0.3, 0.3, 0.3, 1.0]);
+        [color[0], color[1], color[2]].map(|c| (c * 255.0).round().clamp(0.0, 255.0) as u8)
+    }
+
     /// A value that is a String or StringName.
     pub fn get_string(&self, section: &str, key: &str) -> Option<String> {
         self.get(section, key)?.as_str().map(str::to_string)

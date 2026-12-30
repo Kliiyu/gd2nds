@@ -11,7 +11,7 @@
 #include <stdint.h>
 
 #define GD_SCENE_MAGIC   "GDSC"
-#define GD_SCENE_VERSION 2
+#define GD_SCENE_VERSION 3
 
 #define GD_NO_PARENT 0xFFFF
 #define GD_NO_SCRIPT 0xFFFF
@@ -21,17 +21,42 @@
 #define GD_TYPE_NODE2D             1
 #define GD_TYPE_SPRITE2D           2
 #define GD_TYPE_ANIMATED_SPRITE2D  3
+#define GD_TYPE_TILE_MAP_LAYER     4 // and the older TileMap
+#define GD_TYPE_CAMERA2D           5
 
 // gd_node_desc.flags
 #define GD_NODE_VISIBLE     (1 << 0) // the node's own `visible`
 #define GD_NODE_CANVAS_ITEM (1 << 1) // has a 2D transform and visibility
 #define GD_NODE_UNIQUE      (1 << 2) // can be found as %Name
+#define GD_NODE_Z_RELATIVE  (1 << 3) // z_index adds to the parent's
 
 // gd_sprite_desc.flags
 #define GD_SPRITE_FLIP_H  (1 << 0)
 #define GD_SPRITE_FLIP_V  (1 << 1)
 #define GD_SPRITE_PLAYING (1 << 2)
 #define GD_SPRITE_LOOPING (1 << 3)
+
+// The DS's main engine has four background layers, and each scrolling
+// tile layer takes one.
+#define GD_MAX_LAYERS  4
+#define GD_MAX_CAMERAS 16
+
+// Background VRAM: the first 16 KB hold the layers' screen maps, and the
+// tiles gd2nds planned follow, up to the end of the 128 KB bank.
+#define GD_BG_TILES_START 0x4000
+#define GD_BG_TILES_MAX   (0x20000 - GD_BG_TILES_START)
+
+// gd_layer_desc.flags
+#define GD_LAYER_256_COLORS (1 << 0)
+
+// gd_camera_desc.flags
+#define GD_CAMERA_ENABLED          (1 << 0)
+#define GD_CAMERA_FIXED_TOP_LEFT   (1 << 1) // anchor_mode; else drag center
+#define GD_CAMERA_LIMIT_ENABLED    (1 << 2)
+#define GD_CAMERA_LIMIT_SMOOTHED   (1 << 3)
+#define GD_CAMERA_SMOOTHING        (1 << 4) // position_smoothing_enabled
+#define GD_CAMERA_DRAG_HORIZONTAL  (1 << 5)
+#define GD_CAMERA_DRAG_VERTICAL    (1 << 6)
 
 typedef struct {
     char magic[4];
@@ -54,6 +79,14 @@ typedef struct {
     uint32_t pixels_off;
     uint32_t exports_off;
     uint32_t total_size;
+    uint8_t layer_count;
+    uint8_t camera_count;
+    uint16_t bg_palette_count;  // at least 1: entry 0 is the clear colour
+    uint32_t layers_off;
+    uint32_t cameras_off;
+    uint32_t bg_palette_off;
+    uint32_t bg_tiles_off;      // copied as is to GD_BG_TILES_START
+    uint32_t maps_off;          // where the tiles end and the maps start
 } gd_scene_header;
 
 // One node, in tree order: parents before their children.
@@ -66,6 +99,8 @@ typedef struct {
     uint8_t flags;              // GD_NODE_*
     uint16_t name;              // offset into the names section
     uint16_t script;            // index into gd_script_classes, or GD_NO_SCRIPT
+    int16_t z_index;
+    uint16_t reserved;
 } gd_node_desc;
 
 typedef struct {
@@ -103,11 +138,35 @@ typedef struct {
     int32_t y;                  // a Vector2's y
 } gd_export_value;
 
-_Static_assert(sizeof(gd_scene_header) == 56, "scene header layout");
-_Static_assert(sizeof(gd_node_desc) == 32, "node layout");
+// One background's worth of tiles: a TileMapLayer, or one layer of a TileMap.
+typedef struct {
+    uint32_t map_offset;        // from maps_off, in bytes
+    uint16_t node;
+    int16_t z_index;            // added to the node's: a TileMap layer's own
+    int16_t x, y;               // the map's top-left, in 8x8 tiles from the node
+    uint16_t width, height;     // in 8x8 tiles
+    uint8_t tile_base;          // BGxCNT tile base, in 16 KB steps
+    uint8_t flags;              // GD_LAYER_*
+    uint16_t reserved;
+} gd_layer_desc;
+
+typedef struct {
+    uint16_t node;
+    uint16_t flags;             // GD_CAMERA_*
+    int32_t offset_x, offset_y; // 20.12, like the rest unless noted
+    int32_t limit[4];           // left, top, right, bottom, in whole pixels
+    int32_t smoothing_speed;
+    int32_t drag_margin[4];     // left, top, right, bottom, 0 to 1
+    int32_t drag_offset_x, drag_offset_y; // -1 to 1
+} gd_camera_desc;
+
+_Static_assert(sizeof(gd_scene_header) == 80, "scene header layout");
+_Static_assert(sizeof(gd_node_desc) == 36, "node layout");
 _Static_assert(sizeof(gd_sprite_desc) == 12, "sprite layout");
 _Static_assert(sizeof(gd_frame) == 8, "frame layout");
 _Static_assert(sizeof(gd_graphic) == 12, "graphic layout");
 _Static_assert(sizeof(gd_export_value) == 16, "export value layout");
+_Static_assert(sizeof(gd_layer_desc) == 20, "layer layout");
+_Static_assert(sizeof(gd_camera_desc) == 56, "camera layout");
 
 #endif // GDDS_SCENE_FORMAT_H

@@ -9,6 +9,7 @@
 //   hold:<from>:<to>:<keys>   hold DS keys (libnds KEY_* bits) on frames [from, to)
 //   pos:<frame>:<node>        after that frame, print the node's position
 //   visible:<frame>:<node>    after that frame, print whether it is visible
+//   camera:<frame>            after that frame, print the screen's centre
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -78,6 +79,7 @@ int main(int argc, char **argv)
     }
 
     gd__load_nodes(h);
+    gd__cameras_load(h);
     if (!gd__scripts_load(h))
         return 2;
     gd__scripts_ready();
@@ -97,11 +99,19 @@ int main(int argc, char **argv)
         gd__input_update(keys);
         gd_scene_process();
         gd__update_globals();
+        gd__camera_update();
 
         for (int i = 3; i < argc; i++)
         {
             int at;
             char name[64];
+            if (sscanf(argv[i], "camera:%d", &at) == 1 && at == frame)
+            {
+                gd_vector2 half = { FX(GDDS_SCREEN_WIDTH / 2), FX(GDDS_SCREEN_HEIGHT / 2) };
+                printf("%d camera ", frame);
+                gd_print_vector2(gd_v2_add(gd__camera_origin(), half));
+                gd_print_end();
+            }
             if (sscanf(argv[i], "pos:%d:%63s", &at, name) == 2 && at == frame)
             {
                 printf("%d %s ", frame, name);
